@@ -19,7 +19,7 @@ owner 拍板（<日期>）：
 ## 紅的歸屬
 - **主寫紅**（已寫好、不准改）：<哪片、哪些測試名>。
 - **行為修改**：先寫紅 → `gate.py ... --expect red --out <片號>-red-run.out` 跑一次（每支紅的失敗訊息逐字；編譯失敗不算紅）→ **紅跑存檔後不准再改這些測試** → 實作到綠。
-- **守衛測試**（對已正確行為補釘）：交突變證明——寫一份 manifest，`mutate.py --tree <你的樹> --manifest <片號>-mutants.txt --out <片號>-mutation-run.out`，每支新守衛至少一條 KILLED。不要手改檔再還原。用法在 `references/project-deepweave.md`。
+- **守衛測試**（對已正確行為補釘）：交突變證明——寫一份 manifest，`mutate.py --tree <你的樹> --manifest <片號>-mutants.txt --out <片號>-mutation-run.out`，每支新守衛至少一條 KILLED。不要手改檔再還原。用法在 `references/project-deepweave.md`。守衛若在執行期讀磁碟上的 `.go` 原始碼（`parser.ParseFile`、掃套件目錄的 AST／原始碼守衛），Go 的 overlay 突變它看不到，`mutate.py` 會印 `WARN overlay-blind` 點名：這種守衛的 KILLED／SURVIVED 不算數，改在一棵用完就丟的實檔副本上證明（`mkworktree.py` 另起一棵樹、在那棵樹裡改檔、`gate.py` 跑到紅），報告標明「實檔突變」並附輸出。
 - **註解／文件**：先回程式碼確認宣稱成立再改，不成立就在報告標 false positive；交件時列出每處 file:line。
 - 新文字不得以任務代號（包名代號、REVIEW／SPEC 編號）當唯一說明。
 

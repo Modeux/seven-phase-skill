@@ -45,6 +45,7 @@ file: backend-golang/internal/x/a.go
 ```
 - 結果：`RED`＝KILLED；`GREEN`／`RED-KNOWN`＝SURVIVED；其餘（沒編譯過、old 不唯一、基線不綠）＝INVALID。exit：0 全 KILLED；1 有 SURVIVED；2 有 INVALID 或工具錯誤。
 - Go 檔走 `-overlay`，不碰樹，可在快照上跑、可並行。其他寫進樹→跑→還原，主 checkout 拒跑（`--allow-main` 才放行）。
+- `WARN overlay-blind`：受測套件裡有測試在執行期讀磁碟上的 `.go` 原始碼，而且點名被突變的檔或會掃目錄（`internal/worker`、`cmd/server` 各有十幾到二十支）。overlay 不改磁碟，這些守衛看不到突變：瞄準它們的 SURVIVED 可能是假的，KILLED 也不是它們殺的。警告不改結果與 exit；要證明這種守衛，另起一棵實檔副本改檔跑 `gate.py`。
 - 樹鎖不等待：寫進樹的獨占，overlay 共享；衝突就是工具錯誤（`another mutate.py is running`），兩個 overlay 可並行。
 - `test:` 不收 `--help`／`-h`、`go --build|--vet`、`ai --kind ruff|mypy`（都不跑測試，lint 紅會被讀成殺死）。
 - pytest 紅的訊息含 SyntaxError、IndentationError、ImportError、ModuleNotFoundError 判 INVALID（突變沒載入，不算殺死）。

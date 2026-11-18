@@ -336,6 +336,53 @@ class OverlayTest(MutateHarness):
         r = self.mutate(self.manifest(self.go_block(old="package logger", new="package logger // x")))
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
 
+    def write_guard(self, rel="backend-golang/internal/logger/guard_test.go", body='parser.ParseFile(fset, "x.go", nil, 0)'):
+        p = self.wt / rel
+        p.write_text(f"package logger\n\nfunc g() {{ {body} }}\n", encoding="utf-8")
+        return rel
+
+    def test_overlay_warns_when_a_test_in_the_package_reads_go_source_from_disk(self):
+        rel = self.write_guard()
+        r = self.mutate(self.manifest(self.go_block() + self.go_block(name="G-b", old="package logger", new="package logger // x")))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        lines = r.stdout.splitlines()
+        self.assertTrue(lines[0].startswith("MUTATE KILLED=1 SURVIVED=1 INVALID=0 exit=1"), r.stdout)
+        warns = [x for x in lines if x.startswith("WARN overlay-blind")]
+        self.assertEqual(len(warns), 1, r.stdout)
+        self.assertIn(rel, warns[0])
+        self.assertIn("Mutations: G-a, G-b", warns[0])
+        self.assertFalse(any("WARN" in x for x in lines if x.startswith(("G-a |", "G-b |"))), r.stdout)
+        self.assertEqual(pathlib.Path(self.out).read_text(encoding="utf-8").count("\nwarn: overlay-blind"), 2)
+        summary = json.load(open(str(self.out) + ".summary.json", encoding="utf-8"))
+        self.assertTrue(all(rel in m["warn"] for m in summary["mutations"]), summary)
+
+    def test_overlay_warning_follows_the_gated_package_not_only_the_mutated_file(self):
+        rel = self.write_guard(body='packages.Load(cfg, "./...")')
+        other = "backend-golang/internal/tag/t.go"
+        (self.wt / other).write_text("package tag\n\nconst V = \"ORIGINAL\"\n", encoding="utf-8")
+        self.fake(go={"when": [{"path": str(self.wt / other), "contains": "MUTANT", "use": go_replay("go_red")}], **go_replay("go_green")})
+        r = self.mutate(self.manifest(self.go_block(path=other)))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(rel, r.stdout)
+
+    def test_no_overlay_warning_for_testdata_readers_or_in_tree_mutations(self):
+        self.write_guard(body='os.ReadFile("testdata/a.golden")')
+        r = self.mutate(self.manifest(self.go_block()))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("WARN", r.stdout)
+        self.write_guard(body='parser.ParseFile(fset, "another.go", nil, 0)')
+        r = self.mutate(self.manifest(self.go_block()), out=self.fresh_out())
+        self.assertNotIn("WARN", r.stdout, "a guard that parses a different file saw nothing it should have")
+        self.assertEqual(json.load(open(str(self.out) + ".summary.json", encoding="utf-8"))["mutations"][0]["warn"], "")
+        self.write_guard(body='os.ReadFile("x.go")')
+        sql = self.wt / SQL_REL
+        self.fake(go={"when": [{"path": str(sql), "contains": "MUTANT", "use": go_replay("go_red")}], **go_replay("go_green")})
+        r = self.mutate(self.manifest(self.go_block(path=SQL_REL, old="'ORIGINAL'", new="'MUTANT'")), out=self.fresh_out())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("WARN", r.stdout)
+        r = self.mutate(self.manifest(self.go_block()), out=self.fresh_out())
+        self.assertIn("WARN overlay-blind", r.stdout)
+
     def test_overlay_works_on_the_main_checkout(self):
         self.fake(go={"when": [{"path": str(self.main / GO_REL), "contains": "MUTANT", "use": go_replay("go_red")}], **go_replay("go_green")})
         r = self.mutate(self.manifest(self.go_block()), tree=self.main)

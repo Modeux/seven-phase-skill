@@ -30,6 +30,12 @@ overlay runs. Everything else is written into the tree, run, and restored, which
 without --allow-main. A run holding the tree (shared for overlay-only, exclusive otherwise) makes a conflicting one
 a tool error at once; it never waits.
 
+-overlay only changes what the compiler reads. A test that parses or reads .go source at run time (an AST or
+source-text guard) still opens the file on disk, so it never sees an overlay mutant. When a test file in the packages
+under test reads source that way and either names the mutated file or walks a directory, the run prints
+`WARN overlay-blind` naming it: a SURVIVED aimed at one of those guards may be false and a KILLED was not their doing. Prove such a guard on a real-file copy of the tree instead (a private
+mkworktree tree: edit the file there, run gate.py, throw the tree away). The warning changes no result and no exit.
+
 If a run is SIGKILLed, the next run and `gate.py` on that tree refuse to start until `--recover` restores the originals
 from <out>.journal/ and verifies their sha. --recover will not overwrite a file someone else edited; --force does.
 It refuses a journal written for another tree, even with --force. If the journal itself is gone nothing can be
@@ -72,6 +78,13 @@ TEMP_PREFIX = ".mutate-tmp-"
 # WHY: macOS Docker Desktop bind mounts can serve new content with the old length right after a host write;
 # a mutant truncated that way fails as a syntax error, which would read as INVALID rather than as the real result.
 BIND_SETTLE_DEFAULT_S = 3
+# WHY this narrow: a warning that fires on every package gets ignored (cmd/server alone has dozens of tests that
+# parse some source file). os.ReadFile counts only with a .go name on the same line; alone it is mostly testdata
+# readers. A reader is reported only when it names the mutated file or walks a directory (DISK_WALK_RE).
+DISK_SOURCE_RE = re.compile(r'\bparser\.Parse(?:File|Dir)\(|\bpackages\.Load\(|\bos\.ReadFile\([^\n]*\.go"')
+DISK_WALK_RE = re.compile(r'\bparser\.ParseDir\(|\bpackages\.Load\(|\bos\.ReadDir\(|\bfilepath\.(?:Glob|Walk|WalkDir)\(')
+DISK_SOURCE_SKIP_DIRS = ("testdata", "tmp", "vendor", "node_modules")
+MAX_WARN_FILES = 6
 
 Hunk = collections.namedtuple("Hunk", "path old new")
 Mutation = collections.namedtuple("Mutation", "name desc test hunks")
@@ -417,6 +430,51 @@ def _use_overlay(m):
     return m.test[0] == "go" and all(h.path.endswith(".go") for h in m.hunks)
 
 
+def _scan_disk_readers(directory, deep):
+    """(path, text) of the test files under directory that parse or read .go source from disk at run time."""
+    if not os.path.isdir(directory):
+        return []
+    hits = []
+    walker = os.walk(directory) if deep else [(directory, [], os.listdir(directory))]
+    for base, subdirs, names in walker:
+        subdirs[:] = [d for d in subdirs if d not in DISK_SOURCE_SKIP_DIRS and not d.startswith(".")]
+        for name in names:
+            if not name.endswith("_test.go"):
+                continue
+            path = os.path.join(base, name)
+            try:
+                text = pathlib.Path(path).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if DISK_SOURCE_RE.search(text):
+                hits.append((path, text))
+    return hits
+
+
+def _reads_mutated_file(text, basenames):
+    if DISK_WALK_RE.search(text):
+        return True
+    return any(re.search(r'["/`]' + re.escape(b) + r'["`]', text) for b in basenames)
+
+
+def _pkg_args(test):
+    for i, a in enumerate(test):
+        if a == "--pkg" and i + 1 < len(test):
+            yield test[i + 1]
+        elif a.startswith("--pkg="):
+            yield a.split("=", 1)[1]
+
+
+def _overlay_blind_text(readers):
+    shown = ", ".join(readers[:MAX_WARN_FILES])
+    if len(readers) > MAX_WARN_FILES:
+        shown += f" (+{len(readers) - MAX_WARN_FILES})"
+    return (f"overlay-blind: {len(readers)} test file(s) in the packages under test read the mutated .go source from disk "
+            f"(they name the file or walk a directory): {shown}. -overlay leaves the disk file unchanged, so those guards "
+            "never saw this mutant: a SURVIVED aimed at one of them may be false, and a KILLED was not their doing. "
+            "Prove such a guard on a real-file copy of the tree.")
+
+
 def _pytest_load_error(s):
     """The line showing a pytest failure was the mutant failing to load, or None."""
     if s["mode"] != "ai":
@@ -436,6 +494,7 @@ class Runner:
         self.out = out
         self.evidence = pathlib.Path(str(out) + ".d")
         self.baselines = {}
+        self.disk_reader_cache = {}
         self.rows = []
         self.stop = None
         self.fatal = None
@@ -498,6 +557,28 @@ class Runner:
             return "INVALID", [], "file changed during the run, result unusable: " + ", ".join(changed), s
         return result, killers, reason, s
 
+    def disk_readers(self, m, entries):
+        """Tree-relative test files, in the packages this mutation's gate runs, that read the mutated source from disk."""
+        root = self.tree.root
+        backend = os.path.join(root, "backend-golang")
+        # WHY both: a guard usually sits beside the file it parses, but the gate may run another package whose guard
+        # walks this one.
+        dirs = {(os.path.dirname(os.path.join(root, e["rel"])), False) for e in entries}
+        for pkg in _pkg_args(_split_overlay_arg(m.test)[0]):
+            try:
+                norm = gate._norm_pkg(backend, root, pkg)
+            except ToolError:
+                continue
+            deep = norm.endswith("...")
+            dirs.add((os.path.normpath(os.path.join(backend, norm[:-3] if deep else norm)), deep))
+        basenames = {os.path.basename(e["rel"]) for e in entries}
+        found = set()
+        for key in dirs:
+            if key not in self.disk_reader_cache:
+                self.disk_reader_cache[key] = _scan_disk_readers(*key)
+            found.update(p for p, text in self.disk_reader_cache[key] if _reads_mutated_file(text, basenames))
+        return sorted(os.path.relpath(p, root) for p in found)
+
     def changed_since_plan(self, entries):
         return [e["rel"] for e in entries if _sha_file(os.path.join(self.tree.root, e["rel"])) != _sha(e["orig"])]
 
@@ -544,7 +625,8 @@ class Runner:
 
     def process(self, m):
         row = {"name": m.name, "desc": m.desc, "test": " ".join(shlex.quote(x) for x in m.test), "hunks": m.hunks,
-               "result": "INVALID", "killed_by": [], "reason": "", "gate_verdict": None, "gate_out": None, "shas": []}
+               "result": "INVALID", "killed_by": [], "reason": "", "gate_verdict": None, "gate_out": None, "shas": [],
+               "warn": ""}
         if self.stop or self.fatal:
             row["reason"] = f"not run: {self.stop or 'earlier restore failed'}"
             return row
@@ -561,6 +643,10 @@ class Runner:
             row["reason"] = f"not run: {self.stop}"
             return row
         run = self.overlay_run if _use_overlay(m) else self.in_tree_run
+        if run == self.overlay_run:
+            readers = self.disk_readers(m, entries)
+            if readers:
+                row["warn"] = _overlay_blind_text(readers)
         result, killers, reason, s = run(m, entries)
         row.update(result=result, killed_by=killers, reason=reason)
         if s:
@@ -607,7 +693,16 @@ def _table(rows):
     lines = [_row_line(r) for r in ordered[:MAX_ROWS]]
     if len(ordered) > MAX_ROWS:
         lines.append(f"... {len(ordered)} mutations total, first {MAX_ROWS} listed")
-    return lines
+    return lines + _warn_lines(rows)
+
+
+def _warn_lines(rows):
+    # INVARIANT: warnings go after the table and never into a row line or the first line; callers read those.
+    by_text = collections.OrderedDict()
+    for r in rows:
+        if r["warn"]:
+            by_text.setdefault(r["warn"], []).append(r["name"])
+    return [f"WARN {text} Mutations: {', '.join(names)}" for text, names in by_text.items()]
 
 
 def _evidence_section(r):
@@ -616,6 +711,8 @@ def _evidence_section(r):
         lines.append("killed by: " + ", ".join(r["killed_by"]))
     if r["reason"]:
         lines.append(f"reason: {r['reason']}")
+    if r["warn"]:
+        lines.append(f"warn: {r['warn']}")
     if r["gate_verdict"]:
         lines.append(f"gate verdict: {r['gate_verdict']}")
     for rel, before, after in r["shas"]:
@@ -643,7 +740,7 @@ def _write_evidence(out, rows, runner):
     summary = {
         "killed": c["KILLED"], "survived": c["SURVIVED"], "invalid": c["INVALID"], "exit": code, "out": str(out),
         "tree": runner.tree.root, "interrupted": runner.stop, "restore_error": runner.fatal,
-        "mutations": [{k: r[k] for k in ("name", "desc", "test", "result", "killed_by", "reason", "gate_verdict", "gate_out")} for r in rows],
+        "mutations": [{k: r[k] for k in ("name", "desc", "test", "result", "killed_by", "reason", "gate_verdict", "gate_out", "warn")} for r in rows],
     }
     pathlib.Path(str(out) + ".summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
     return code
