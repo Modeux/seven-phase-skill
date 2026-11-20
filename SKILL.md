@@ -68,7 +68,7 @@ commit／push、prod 查詢、fast mode、subagent 模型、graphify 的禁令�
 - **真相源**＝`.claude/PRPs/plans/<slug>/{RESEARCH,SPEC,PLAN,REVIEW,PROGRESS}.md`＋`plan-appendix/`（PLAN 的機器面：規則對照、矩陣符號／行號、測試整表；不放 repo root，會被當暫存清掉）。耐久結論另外搬進最近的子目錄 `CLAUDE.md`——任務文件會被刪；母檔開頭有「主題規則」索引的（worker、backend-golang、angular-workspace），寫進索引指向的 `.claude/rules/<area>/*.md`、不寫回母檔，沒有合適主題就新建規則檔（`paths:` 寫 repo 根相對的錨定 glob、不加 `**/`）並在母檔索引加一行。寫成 pattern：規則＋一句理由＋落點（路徑／符號／slug），不帶任務代號、日期、commit、測試名清單與實驗經過；同主題就合併改寫既有段落，不往後追加。為什麼：子目錄 CLAUDE.md 讀到就整份載入、之後每回合重讀，逐次追加會一路堆大（worker 那份曾堆到 277KB）。
 - **主 session 讀得窄**：主 session 是整個流程裡開最久的 context，讀進的每一行到下次 compact／`/clear` 前每一回合都再付一次。讀程式碼帶行號範圍、搜尋先用 `grep -l`／`-c`／`-m` 量大小；大範圍探索派 code-explorer；agent 報告先讀 hand-back 摘要，要裁決的條目才開全文；真瀏覽器操作派 `ui-lane-reviewer`。親跑閘照舊（輸出寫檔再 grep）。
 - **註解不可信**：任何階段不得用註解、CLAUDE.md、SPEC、記憶推斷程式行為；只信執行＞程式碼。註解與行為不符＝必修 issue，誤導性註解嚴重度視同邏輯 bug。新文字不得以任務代號（「包 A」「R8」「REVIEW §x」）當唯一說明；可寫 slug。
-- **owner 溝通**：先講人話再附技術細節；技術縮寫首次出現附一句白話。拍板題一律 AskUserQuestion（推薦項排第一標 Recommended、選項寫「選了會發生什麼」、關鍵對比用文字圖 preview），一次一件事。
+- **owner 溝通**：先講人話再附技術細節；技術縮寫首次出現附一句白話。拍板題一律 AskUserQuestion（推薦項排第一標 Recommended、選項寫「選了會發生什麼」、關鍵對比用文字圖 preview），一次一件事。選項先寫對使用者的差別、再寫我們的成本；對使用者沒差別就明說。
 - **挑戰 owner**：有證據的立場要堅持並攤開證據、被說服才改；owner 新資訊推翻結論要坦白更新。發現更好的做法要反向挑戰並附理由。
 - **規模閥門**：小而明確的走精簡路（見「分流」）；明顯太大可提議 ROADMAP.md 拆子任務（owner 同意）。
   - **拆包每一刀寫明換到什麼**（ROADMAP 拆子任務、PLAN 切成可各自部署的包都適用）：只認三種——①真的會分開部署或分開回滾；②兩包之間 owner 要親手試、可能因此改方向；③不拆的話單包會超過大包門檻（「依規模分級」），或把重要面和大量一般改動混在同一份 diff。三種都沒有就合成一包、內部照樣分片。為什麼：每包都付一次固定的驗證成本（審查路數、收斂驗證員、走一趟、全閘、部署驗收），拆 N 包就付 N 次（history 10-17「一起去一趟」）。
