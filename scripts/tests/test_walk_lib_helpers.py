@@ -53,7 +53,11 @@ class NetApp(http.server.BaseHTTPRequestHandler):
         else:
             self._send('<!doctype html><div id="ready">app</div>', "text/html")
 
-    do_POST = do_GET
+    posts = []
+
+    def do_POST(self):
+        type(self).posts.append(urlparse(self.path).path)
+        self.do_GET()
 
     def log_message(self, format, *args):
         pass
@@ -820,6 +824,36 @@ class Scroll(HelperCase):
             if key != "ok":
                 self.assertIn("walk.scroll", text, key)
         self.assertIn("matched 2", got["many"])
+
+
+class FocusProbeWriteGuard(AppCase):
+    # The probe presses every button; a paid button pressed by it once made ten real image generations.
+    PAGE = ("<button id=w onclick=\"fetch('/write',{method:'POST'}).catch(()=>{})\">w</button>"
+            "<button id=r onclick=\"fetch('/fast').catch(()=>{})\">r</button>")
+
+    def setUp(self):
+        super().setUp()
+        NetApp.posts = []
+
+    def probe(self, opts):
+        return self.walk(f"""
+          await page.goto(walk.cfg.app + '/');
+          const enter = async () => {{ await page.setContent({json.dumps(self.PAGE)}); }};
+          const drops = await walk.focusProbe('s', enter, [], {opts});
+          await sleep(300);
+          return {{ ok: true, blocked: drops.blockedWrites, drops: drops.length }};
+        """)
+
+    def test_writes_are_aborted_by_default_and_never_reach_the_server(self):
+        got = self.probe("{}")
+        self.assertEqual(got["blocked"], ["POST /write"])
+        self.assertEqual(NetApp.posts, [])
+        self.assertEqual(got["drops"], 0)
+
+    def test_allow_writes_lets_them_through(self):
+        got = self.probe("{ allowWrites: true }")
+        self.assertEqual(got["blocked"], [])
+        self.assertEqual(NetApp.posts, ["/write"])
 
 
 if __name__ == "__main__":

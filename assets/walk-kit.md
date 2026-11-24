@@ -10,6 +10,7 @@
   - **runner 相容**：每輪會變的參數集中在**單行** `const CFG = { … };`（runner 在這行後面注入覆寫；寫成多行就只能跑預設值）；回傳物件帶 `ok: true|false`（沒帶的步驟 runner 只能標 DONE，等於沒判）；要 Node 能力（SQL、檔案）就用 `walk` 提供的，步驟裡不靠 `require`／Node 全域。
   - **逾時**：宣告 `walk` 的步驟和 `launch()` 開的頁面，找不到元素 10 秒就失敗（`--action-timeout` 可調）。真的要等久的（生成、媒體）明寫 `{ timeout }`；只有「不存在」本身就是要量的東西才用 `.catch`，也要明寫短 timeout——軟等待吞掉逾時會讓結果靜默翻轉。為什麼：11-04～11-06 共 13 次約 18% 的腳本執行失敗，等它們佔牆鐘約 8%，舊的 30 秒預設讓每次失敗要等滿。沒宣告 `walk` 的舊步驟維持 30 秒。
   - **焦點探針（每支 step 必帶）**：每個走到的狀態呼叫一次 `walk.focusProbe(state, enter)`，結果放進回傳的 `focusDrops`、非空就 `ok: false`；報告列出每顆的可讀名稱與狀態，`navigated: true`（按了換頁）的另外判。`enter` 是把頁面帶回這個狀態的 async 函式：每按一顆都會改變狀態，所以每顆前都重進。它對每顆可見、可按的按鈕先重進該狀態、按 Enter、等兩幀（讓 Angular 先渲染），`document.activeElement` 是 `<body>` 或 null 就記一筆。為什麼：「按下即自我移除、焦點掉到 body」在 explore-revamp 包 2 已是第七個面再現（REVIEW「包 2 流出分析」R9），逐面靠人想到要按太晚。
+    - **探針預設擋寫入**：跑探針期間，GET／HEAD／OPTIONS 以外的請求一律 abort，被擋的請求（方法＋路徑）掛在回傳陣列的 `.blockedWrites`，報告照列。要測會寫入的鈕，另寫一步明確去按，不要靠探針；真的要讓探針放行才傳 `{ allowWrites: true }`，並在任務書寫明理由。為什麼：探針會按每一顆鈕，曾連按 10 次「生成图片」、真的呼叫付費生圖（owner 11-24 定預設擋）。
     - **斷點預設帶上**（`walk.cfg.breakpoints`，deepweave：`[840, 1180]`）：每顆按鈕再各測一次「焦點停在它身上（不按），視窗拉到每個切換點的另一側」，掉到 body 的記一筆帶 `crossed`。報告把 `crossed` 與 `navigated` 分開判：按鈕在另一側版面本來就不存在、又沒有合理的接手者，可以判接受，但要寫理由。為什麼：explore-revamp 包 3 首頁橫欄箭頭在視窗跨 840px 時整組拿掉、焦點掉到 body（平板轉向就會碰到）；探針只按 Enter、不改寬度，第 5 階段沒抓到、記成已知限制，第 6 階段才收（REVIEW「包 3 流出分析」R2）。
 - `checks.sql`：每步要對的 DB 查詢，只 SELECT。
 - `repro-<條目>.js`（任何一趟回報「中」以上的行為 bug 時都要附）：runner 相容、會在回報的那個症狀上回 `ok: false` 的重現步驟，交件前用 `run_kit.mjs --steps` 跑過一次；另附觸發表草稿（會影響同一塊的狀態×動作、在途×另一動作、0／>0、失敗、到底），每列一支步驟或寫「套件測不到＋理由」。這是修片的會紅指令與觸發表（SKILL.md「修片進場門檻」），主 session 審過才派修片。
@@ -49,7 +50,7 @@ const { page, walk, close } = await launch({ kit: '<套件>', round: 'r1' });  /
 | `rect(target)`、`style(target, props)` | 位置大小（找不到回 null、不等待）；computed style |
 | `overflow()` | 頁面有沒有橫向溢出、最外層是哪些元素（自己捲動的橫欄與關著的抽屜不算） |
 | `hit(target)` | 點元素中心點得到它嗎，點不到是誰蓋住 |
-| `focusProbe(state, enter, breakpoints?)` | 見上面的焦點探針 |
+| `focusProbe(state, enter, breakpoints?, { allowWrites }?)` | 見上面的焦點探針；預設擋非 GET，被擋的在回傳陣列 `.blockedWrites` |
 | `settle()`、`errors`、`cfg` | 等兩幀；console error 與 pageerror；設定值 |
 | `at(widths, fn, { height })` | 依序切每個寬度、`settle` 後跑 `fn(width)`，回 `[{ width, result }]`，結束一定還原視窗。`fn` 丟錯時該列是 `{ width, error }`，後面照跑，**step 要自己檢查 `error`**。`at(fn)` 用每個斷點 ±1 加原寬度。空清單或非正整數直接丟錯 |
 | `tabOrder({ from, max, shift })` | 連按 Tab，回 `{ start, stops: [{ i, el, name, visible, rect }], invisible, ariaHidden }` 加結束原因（下表）。`from` 不算停點，找不到、多於一個或拿不到焦點都丟錯；`invisible`、`ariaHidden` 是有問題的停點 index；`shift` 要帶 `from` |

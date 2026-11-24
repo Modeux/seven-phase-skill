@@ -506,11 +506,34 @@ function makeWalk(page, { roundDir, cfg, errors, actionTimeoutMs = DEFAULT_ACTIO
     // Presses Enter on every visible button in a state and reports each one whose activation drops focus to <body>;
     // then, per breakpoint, leaves focus on it and crosses that width. A `navigated` or `crossed` row is judged
     // separately in the report (walk-kit.md). `enter` brings the page back to the state and runs before every press.
-    async focusProbe(state, enter, breakpoints = cfg.breakpoints) {
+    // INVARIANT: every request other than GET/HEAD/OPTIONS is aborted while the probe runs, unless the caller passes
+    // `{ allowWrites: true }`. The probe presses EVERY button, and one of them can be a paid action: an unguarded run
+    // pressed 生成图片 ten times and made ten real provider generations (owner 11-24). Aborted writes come back on
+    // the returned array as `.blockedWrites` (method + path, deduped) so the report can show what was stopped.
+    async focusProbe(state, enter, breakpoints = cfg.breakpoints, { allowWrites = false } = {}) {
       const sel = 'button:visible:enabled, [role="button"]:visible:not([aria-disabled="true"])';
       const lost = () => page.evaluate(() => (document.activeElement && document.activeElement !== document.body
         ? null : document.activeElement ? 'BODY' : 'null'));
       const vp = page.viewportSize();
+      const blocked = new Set();
+      const guard = (route) => {
+        const req = route.request();
+        if (['GET', 'HEAD', 'OPTIONS'].includes(req.method())) return route.fallback();
+        let path = req.url();
+        try { path = new URL(path).pathname; } catch { /* keep the raw url */ }
+        blocked.add(`${req.method()} ${path}`);
+        return route.abort();
+      };
+      if (!allowWrites) await page.route('**/*', guard);
+      try {
+        const drops = await probe();
+        drops.blockedWrites = [...blocked];
+        return drops;
+      } finally {
+        if (!allowWrites) await page.unroute('**/*', guard);
+      }
+
+      async function probe() {
       await enter();
       const names = await page.locator(sel).evaluateAll((els) => els.map((e) =>
         (e.getAttribute('aria-label') || e.textContent || e.title || '').trim().replace(/\s+/g, ' ')));
@@ -537,6 +560,7 @@ function makeWalk(page, { roundDir, cfg, errors, actionTimeoutMs = DEFAULT_ACTIO
         }
       }
       return drops;
+      }
     },
 
     // Signs in through the API and stores the session before the next page load, so no step depends on the login form.
