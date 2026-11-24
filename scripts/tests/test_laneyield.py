@@ -269,6 +269,32 @@ class LaneYieldTest(unittest.TestCase):
         self.write(".claude/PRPs/plans/w3/REVIEW.md", REVIEW)
         self.assertEqual([pathlib.Path(p).name for p in laneyield.review_paths(self.root, "w3")], ["REVIEW.md"])
 
+    # character-wizard-p1: synth.py wrote the REVIEW shape (地圖 table ＋ 收斂裁決 table) under PROGRESS
+    # `## 審查`; the lean reader wanted one merged table, so --strict only passed after renaming to REVIEW.md.
+    def test_progress_holding_review_shaped_map_and_verdict_tables_is_read(self):
+        doc = ("# p1\n\n## 計畫\n| # | 改哪裡 | 紅測試 |\n|---|---|---|\n| 1 | a | b |\n\n## 審查\n"
+               "### 去重地圖\n| 編號 | 宣稱嚴重度 | 一句話 | 來源 |\n|---|---|---|---|\n"
+               "| R1 | HIGH | a | pr-test#1 |\n| R2 | MEDIUM | b | a11y#1, ui#4 |\n| L1 | LOW | c | go#1 |\n\n"
+               "### 收斂裁決\n| 編號 | 裁決 | 最終嚴重度 | 依據 | 處置 |\n|---|---|---|---|---|\n"
+               "| R1 | confirmed | MEDIUM（原 HIGH） | x | 已修 |\n| R2 | confirmed-部分 | LOW（原 MEDIUM） | x | fix-c |\n"
+               "| L1 | won't fix | LOW | x | 只留記錄 |\n\n"
+               "## 流出分析\n| 編號 | 起草 | 本該攔的閘 |\n|---|---|---|\n| R1 | 主改 | lean §2 |\n")
+        path = self.write(".claude/PRPs/plans/p1/PROGRESS.md", doc)
+        issues = []
+        findings, verdicts = laneyield.parse(str(path), issues, ("pr-test", "a11y", "ui", "go"))
+        self.assertEqual(findings, {"R1": ("R", ["pr-test"]), "R2": ("L", ["a11y", "ui"]), "L1": ("L", ["go"])})
+        self.assertEqual(set(verdicts), {"R1", "R2", "L1"})
+        self.assertEqual(issues, [])
+
+    def test_progress_with_neither_review_shape_names_both_in_the_error(self):
+        path = self.write(".claude/PRPs/plans/p2/PROGRESS.md", "## 審查\n只寫了文字。\n")
+        issues = []
+        findings, _ = laneyield.parse(str(path), issues)
+        self.assertEqual(findings, {})
+        msgs = " ".join(m for _, m in issues)
+        self.assertIn("no 審查 table with 來源 and 裁決 columns", msgs)
+        self.assertIn("no dedup map", msgs)
+
     def test_final_severity_column_overrides_id_prefix_and_verdict_classes(self):
         path = self.write(".claude/PRPs/plans/s/REVIEW.md", REVIEW)
         stats, _ = laneyield.collect("s", [str(path)], [self.proj])

@@ -13,7 +13,7 @@
 
 ## 2. 紅→綠
 - 先寫紅、跑出紅（輸出存 `tmp/<slug>/`），再實作到綠；1–3 檔主 session 直接做，多片才派 tdd-guide（`phases/5-implement.md` 的私有樹與單一 writer 規則照用）。
-- 碰到的層各跑一次 targeted 測試＋build（deepweave 的指令與收尾閘見 `references/project-deepweave.md`）。
+- 碰到的層各跑一次 targeted 測試＋build（deepweave 的指令與收尾閘見 `references/project-deepweave.md`）。前端那層照 `phases/5-implement.md` 的「受影響包」跑改到的 project 整包（`gate.py fe --project frontend`，不帶 `--include`，約 2 分鐘），不是只跑改到的 spec 檔。為什麼：沒改到、但會呼叫被改程式的 spec 只在整包跑時才紅（history 11-24 精簡路前端閘列）。
 - 從 `phases/bug.md` 來的：不論誰實作，首版修完重跑會紅的指令與整張觸發表，寫下修後預期與實際，不符就處理完才進 §3。
 
 ## 3. 審查（不省）

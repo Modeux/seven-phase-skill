@@ -22,7 +22,8 @@ maps). Ids other than R/L take their class from the 宣稱嚴重度 cell. Tables
 last state). Several rounds in one doc (one 地圖 each) keep their own ids (`R1@2`); a verdict table joins
 the round sharing the longest heading-path prefix. Pre-table list maps (`**R1【HIGH】…**` ＋ `- 來源：`) are
 read when their 來源 lines use <lane>#<n>. Fenced code blocks are ignored; `\\|` does not split a cell.
-PROGRESS.md (lean tasks): rows of a table under a 審查 heading whose header has both 來源 and 裁決.
+PROGRESS.md (lean tasks): rows of a table under a 審查 heading whose header has both 來源 and 裁決; when
+there is none, the REVIEW rules above (a 地圖 table ＋ a 收斂裁決 table, as synth.py writes them).
 
 Data problems are printed under the table, never dropped silently: no map found, a row whose 來源 names
 no lane, a lane word that is not a lane, duplicate map ids, a map-like table outside the 地圖 heading,
@@ -323,9 +324,20 @@ def parse_progress(path, issues=None, known=()):
 
 
 def parse(path, issues=None, known=(), scopes=None):
-    if pathlib.Path(path).name.startswith("PROGRESS"):
-        return parse_progress(path, issues, known)
-    return parse_review(path, issues, known, scopes)
+    issues = [] if issues is None else issues
+    if not pathlib.Path(path).name.startswith("PROGRESS"):
+        return parse_review(path, issues, known, scopes)
+    lean = []
+    found = parse_progress(path, lean, known)
+    if found[0]:
+        issues.extend(lean)
+        return found
+    # WHY: synth.py writes the REVIEW shape (地圖 table ＋ 收斂裁決 table) into a lean PROGRESS too; reading
+    # only the merged one-table form left --strict passing only after a rename to REVIEW.md.
+    review = []
+    found = parse_review(path, review, known, scopes)
+    issues.extend(review if found[0] else lean + review)
+    return found
 
 
 def verdict_issues(findings, verdicts, issues):
