@@ -23,7 +23,7 @@ from _lanes import write_status  # noqa: E402
 
 CODEX_MODEL, CODEX_EFFORT = "gpt-6.2-sol", "xhigh"
 GROK_MODEL = "grok-4.7"
-AGY_MODEL, AGY_EFFORT = "gemini-4-argon", "high"
+AGY_MODEL, AGY_EFFORT = "gemini-4-neon", "xhigh"
 # WHY: the CLI waits at most 5 min for the first streamed bytes (hard-coded, no flag), then restarts the
 # whole request; big packets keep tripping it (≤90KB 5/5 first-try in 5–8 min; 137–167KB mostly 30–80 min
 # of restarts). 90KB avoids the restarts; the print timeout turns a restart loop into a fast "didn't run".
