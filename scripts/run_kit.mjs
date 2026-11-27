@@ -4,7 +4,7 @@
 //
 //   node run_kit.mjs --kit <kit dir> --round round5 [--steps step-01-drawer.js,step-13-...js | --plan plan.json]
 //                    [--cfg '{"step-03-depart-threshold.js":{"motion":"reduce"}}'] [--base-url http://localhost:4312]
-//                    [--fingerprint '<css selector>'] [--viewport 1280x800] [--headed] [--trace] [--step-timeout 240]
+//                    [--fingerprint '<css selector>' [--fingerprint-timeout 15]] [--viewport 1280x800] [--headed] [--trace] [--step-timeout 240]
 //                    [--action-timeout 10] [--engine chromium|webkit|firefox] [--device 'iPhone 14'] [--api <origin>]
 //                    [--repo <repo root>] [--evidence <dir>]
 //
@@ -111,6 +111,7 @@ async function run(file, cfg) {
   // WHY by signature: a step that declares `walk` was written for the short default and names its long waits.
   // Older kits have soft waits (`.catch(() => null)`) tuned to 30 s, and shortening those flips results silently.
   context.setDefaultTimeout(fn.length >= 2 ? actionTimeoutMs : PLAYWRIGHT_DEFAULT_TIMEOUT_MS);
+  walk.beginStep();
   let timer;
   try {
     return await Promise.race([fn(page, walk), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`timeout ${timeoutMs / 1000}s`)), timeoutMs); })]);
@@ -128,8 +129,12 @@ try {
   await context.storageState({ path: summary.storageState });
   if (arg('fingerprint')) {
     const fp = String(arg('fingerprint'));
-    summary.fingerprint = { selector: fp, found: (await page.locator(fp).count()) > 0, url: page.url() };
-    if (!summary.fingerprint.found) throw new Error(`fingerprint ${fp} not on ${page.url()} — wrong tree or server`);
+    // WHY a wait, not a count: the app paints after login.js returns, and a one-shot count failed the right tree
+    // with exit 2 (history 11-27). A wrong tree still fails, after the timeout.
+    const timeout = Number(arg('fingerprint-timeout', 15)) * 1000;
+    const found = await page.locator(fp).first().waitFor({ state: 'attached', timeout }).then(() => true, () => false);
+    summary.fingerprint = { selector: fp, found, url: page.url() };
+    if (!found) throw new Error(`fingerprint ${fp} not on ${page.url()} after ${timeout / 1000}s — wrong tree or server`);
   }
 } catch (e) {
   setupFailed = true;

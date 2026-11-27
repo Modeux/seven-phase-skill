@@ -44,7 +44,7 @@ const { page, walk, close } = await launch({ kit: '<套件>', round: 'r1' });  /
 | `walk` 上的呼叫 | 做什麼 |
 |---|---|
 | `signIn(email)`、`api(path, { method, data })` | 走 API 登入、下次載入前寫好 session；用同一個 token 打 gateway |
-| `go(path, selector?)` | 先等上一頁的請求結束再換頁（中途離開會把 gateway 連線池拖垮，第一個症狀是空白頁 20 秒） |
+| `go(path, selector?, { reload }?)` | 先等上一頁的請求結束再換頁（中途離開會把 gateway 連線池拖垮，第一個症狀是空白頁 20 秒）。`go` 一律是整頁載入、不是 App 內換頁：同一步驟第二次載入同一路徑（query、hash 不算不同頁）要寫 `{ reload: true }`，否則拋錯；要量 App 內返回就點 App 自己的連結或按鈕（11-27：一路把整頁載入記成 SPA 返回、判錯行為） |
 | `sql(query)` | 打 `walk.config.json` 的資料庫；步驟只下 SELECT |
 | `shot(name, target?)` | 存到輪次目錄。`target`：選擇器、Locator、`{ clip }`、`{ fullPage: true }`，不帶是視窗 |
 | `rect(target)`、`style(target, props)` | 位置大小（找不到回 null、不等待）；computed style |
@@ -66,7 +66,7 @@ const { page, walk, close } = await launch({ kit: '<套件>', round: 'r1' });  /
 **收環境**：任務交付前不必自己跑 `env.sh <輪次> dropdb`，`scripts/cleanup.py`（`phases/7-converge.md` §5）會照每一輪 `run/env.log` 記的 port、樹與資料庫名，連同 `pids/` 一起收掉。所以 `env.log` 與 `pids/` 不要手動刪——刪了它就找不到這包起過什麼。
 
 ## 重走怎麼用（第 5 階段修完重走、第 7 階段收尾）
-0. **硬條件：主 session 派工前**跑 `env.sh <輪次>`，再一次跑完套件（任務書沒有 `<輪次>/run/summary.json` 路徑就不派；agent 不為這一輪新寫 `runN.mjs`——要加的步驟加進套件，算進同一塊的兩輪停損。為什麼：journey-scene-layer 沒用上 runner，第 9、10 輪各自新寫一套腳本；第 11 輪沿用第十輪腳本，20 分鐘重量完）：`node ~/.claude/skills/seven-phase/scripts/run_kit.mjs --kit <套件> --round <輪次> --fingerprint '<本包 DOM 指紋選擇器>' [--steps …|--plan plan.json] [--cfg '{"step-x.js":{…}}']`（exit 0 全過／1 有步驟失敗／2 起環境或指紋失敗——2 就先修環境，不派）。任務書附 `<輪次>/run/summary.json` 路徑、stdout 摘要與修片 diff 的路徑＋`--stat`（不貼全文，agent 用 `grep -n`／`sed -n` 只讀要的 hunk），寫明：**不再用 MCP 逐支重跑套件步驟**；runner 標 PASS 的版面／對比／窄寬步驟仍要看它的截圖（R2-1：腳本過、320 截圖才看到裁切）；截圖一回合並行讀多張。為什麼：14 天 46 次 ui-lane-reviewer，78% 牆鐘是模型回合、中位 102 次幾乎全串行的 request，模型在當 test runner；每支步驟一回合、手改 CFG 又一回合。
+0. **硬條件：主 session 派工前**跑 `env.sh <輪次>`，再一次跑完套件（任務書沒有 `<輪次>/run/summary.json` 路徑就不派；agent 不為這一輪新寫 `runN.mjs`——要加的步驟加進套件，算進同一塊的兩輪停損。為什麼：journey-scene-layer 沒用上 runner，第 9、10 輪各自新寫一套腳本；第 11 輪沿用第十輪腳本，20 分鐘重量完）：`node ~/.claude/skills/seven-phase/scripts/run_kit.mjs --kit <套件> --round <輪次> --fingerprint '<本包 DOM 指紋選擇器>' [--steps …|--plan plan.json] [--cfg '{"step-x.js":{…}}']`（exit 0 全過／1 有步驟失敗／2 起環境或指紋失敗——2 就先修環境，不派；指紋在 login.js 之後最多等 `--fingerprint-timeout` 秒、預設 15，等不到才算錯樹）。任務書附 `<輪次>/run/summary.json` 路徑、stdout 摘要與修片 diff 的路徑＋`--stat`（不貼全文，agent 用 `grep -n`／`sed -n` 只讀要的 hunk），寫明：**不再用 MCP 逐支重跑套件步驟**；runner 標 PASS 的版面／對比／窄寬步驟仍要看它的截圖（R2-1：腳本過、320 截圖才看到裁切）；截圖一回合並行讀多張。為什麼：14 天 46 次 ui-lane-reviewer，78% 牆鐘是模型回合、中位 102 次幾乎全串行的 request，模型在當 test runner；每支步驟一回合、手改 CFG 又一回合。
 1. 讀 runner 結果，失敗步驟與修片碰到的步驟逐步比對上一輪；需要逐幀 sampler、注入、手動操作的才開 MCP 瀏覽器。
 2. **修過的條目逐條親驗**：讀修片 diff、親手再驗一次，連同觸發表與修片碰到的接縫。沒被修片碰到的情境不在中間輪抽樣——抽樣回歸只在 checkpoint 前跑一次（SKILL.md「修→重走的迴圈要停損」）。套件沒涵蓋的新狀態補進套件。為什麼：10-06 lean 版 UI lane 省掉先讀碼，結果漏了 R7——審查型的讀碼是在生假設，套件只省得掉重複摸索。
 3. 報告分兩節：「套件重跑」（步驟、與上一輪的差異）與「這輪新驗」。

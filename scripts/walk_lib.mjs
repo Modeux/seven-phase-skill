@@ -212,6 +212,7 @@ function makeWalk(page, { roundDir, cfg, errors, actionTimeoutMs = DEFAULT_ACTIO
   const round1 = (n) => Math.round(n * 10) / 10;
   const settle = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   let auth = null;
+  const loadedThisStep = new Set();
 
   const walk = {
     cfg,
@@ -591,10 +592,26 @@ function makeWalk(page, { roundDir, cfg, errors, actionTimeoutMs = DEFAULT_ACTIO
 
     // WHY the idle wait first: leaving a page mid-load cancels its API calls, pgx drops each cancelled connection,
     // and the gateway's 25-connection pool stalls rebuilding them (first symptom: a blank page for 20 s).
-    async go(target, waitFor) {
+    // INVARIANT: go() is a full document load, never in-app navigation. Loading a path a second time in one step
+    // throws unless it says { reload: true }: a review recorded such a reload as an SPA "back" and judged the wrong
+    // behaviour (history 11-27). Query and hash do not make it a different page. run_kit.mjs calls beginStep().
+    async go(target, waitForOrOptions, options = {}) {
+      const { waitFor, reload = false } = waitForOrOptions && typeof waitForOrOptions === 'object'
+        ? waitForOrOptions : { ...options, waitFor: waitForOrOptions };
+      const url = /^https?:/.test(target) ? target : `${cfg.app}${target}`;
+      const pagePath = new URL(url).pathname;
+      if (loadedThisStep.has(pagePath) && !reload) {
+        throw new Error(`walk.go: ${pagePath} was already loaded in this step and go() reloads the whole document. `
+          + 'Pass { reload: true } if a reload is what you mean; for in-app navigation click the app\'s own link or button.');
+      }
+      loadedThisStep.add(pagePath);
       await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
-      await page.goto(/^https?:/.test(target) ? target : `${cfg.app}${target}`, { waitUntil: 'domcontentloaded' });
+      await page.goto(url, { waitUntil: 'domcontentloaded' });
       if (waitFor) await page.locator(waitFor).first().waitFor();
+    },
+
+    beginStep() {
+      loadedThisStep.clear();
     },
 
     // Runs against the configured container and database; a walk with its own database sets `db` in walk.config.json.

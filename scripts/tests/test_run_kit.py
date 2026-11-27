@@ -125,9 +125,21 @@ class StepContract(KitCase):
 
     def test_wrong_tree_fingerprint_is_a_setup_failure(self):
         self.step("step-1.js", "async () => ({ ok: true })")
-        p, summary = self.run_kit("--fingerprint", "#not-this-change")
+        p, summary = self.run_kit("--fingerprint", "#not-this-change", "--fingerprint-timeout", "2")
         self.assertEqual(p.returncode, 2)
         self.assertEqual(summary["steps"], [])
+        self.assertIn("#not-this-change", summary["setupError"])
+
+    def test_fingerprint_painted_after_login_returns_is_waited_for(self):
+        # An app paints after login.js returns; a one-shot count() failed the right tree with exit 2 (history 11-27).
+        (self.kit / "login.js").write_text("""async (page) => {
+          await page.setContent('<script>setTimeout(() => { document.body.innerHTML = "<div id=fp-late>ok</div>"; }, 1500)</script>');
+          return { ok: true };
+        }""")
+        self.step("step-1.js", "async () => ({ ok: true })")
+        p, summary = self.run_kit("--fingerprint", "#fp-late")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue(summary["fingerprint"]["found"])
 
     def test_unknown_device_is_a_setup_failure(self):
         self.step("step-1.js", "async () => ({ ok: true })")
@@ -300,6 +312,30 @@ class AgainstAnApp(KitCase):
         self.assertEqual(row["result"]["me"]["body"]["authorization"], "Bearer tok-1")
         self.assertEqual(FakeApp.logins[0]["email"], "viewer@example.test")
         self.assertTrue(FakeApp.logins[0]["password"])
+
+    def test_loading_a_path_again_in_the_same_step_must_say_reload(self):
+        # go() is a full page load; one review recorded the second load of a room as an in-app "back" (history 11-27).
+        self.step("step-a.js", """async (page, walk) => {
+          await walk.go('/room/a', '#ready');
+          await walk.go('/list', '#ready');
+          await walk.go('/room/a?from=list', '#ready');
+          return { ok: true };
+        }""")
+        row = self.only_row()
+        self.assertEqual(row["status"], "ERROR", row)
+        self.assertIn("/room/a", row["error"])
+        self.assertIn("reload: true", row["error"])
+
+    def test_an_explicit_reload_or_a_new_step_may_load_the_path_again(self):
+        self.step("step-a.js", """async (page, walk) => {
+          await walk.go('/room/a', '#ready');
+          await walk.go('/room/a', '#ready', { reload: true });
+          await walk.go('/room/a', { waitFor: '#ready', reload: true });
+          return { ok: true };
+        }""")
+        self.step("step-b.js", "async (page, walk) => { await walk.go('/room/a', '#ready'); return { ok: true }; }")
+        p, summary = self.run_kit()
+        self.assertEqual([s["status"] for s in summary["steps"]], ["PASS", "PASS"], p.stdout + p.stderr)
 
     def test_failed_sign_in_is_an_error_not_an_anonymous_walk(self):
         self.step("step-a.js", "async (page, walk) => { await walk.signIn('x@example.test'); return { ok: true }; }")
