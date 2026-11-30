@@ -8,7 +8,8 @@ writes <main checkout>/tmp/progress/board.html and prints a short summary.
 
   board.py                        # write HTML, print summary
   board.py --hook session-start   # write HTML, emit SessionStart hook JSON
-  board.py --docsize              # size of every CLAUDE.md／.claude/rules file: now, vs HEAD, vs last retro
+  board.py --docsize              # size of every CLAUDE.md／.claude/rules file: now, vs HEAD, vs last retro;
+                                  # then what loads together when one file is read (heaviest sets)
   board.py --deployed <slug…|all> # full run that also drops those gone-dir tasks from the ledger (owner said deployed)
   board.py -h | --help            # this text; writes nothing
 Any other option exits 2 instead of running.
@@ -57,6 +58,12 @@ DOC_CAP, DOC_GROWTH, DOC_GROWTH_MIN = 40_000, 0.20, 2_000
 DOC_HOT_CAPS = {"CLAUDE.md": 12_000, "backend-golang/CLAUDE.md": 20_000, "angular-workspace/CLAUDE.md": 20_000}
 DOC_RE = re.compile(r"(^|/)CLAUDE\.md$|^\.claude/rules/.+\.md$")
 DOC_SKIP = ("tmp/", ".claude/worktrees/")
+# WHY: the per-file cap is met by splitting a file and keeping its `paths:`, which loads the same bytes (11-30:
+# four frontend journey rules on one glob, five prompt-assembly rules on `prompt_*.go`). What a run pays for is
+# everything that attaches when it reads one file, so --docsize also reports that sum per set of files.
+DOC_COLOAD_CAP, DOC_COLOAD_TOP = 100_000, 8
+_FRONTMATTER = re.compile(r"\A---\n.*?\n---\n", re.S)
+_BLOCK_COMMENT = re.compile(r"(?ms)^<!--.*?-->[ \t]*$")
 
 STATUSES = (  # key, column label, blurb, colour
     ("owner", "等你", "拍板／說繼續／commit／push", "#e5484d"),
@@ -327,6 +334,59 @@ def doc_report(main, base, since_day):
 def short_doc(path):
     # WHY: rules files share names across areas (worker/journey.md vs frontend/journey.md).
     return "/".join(path.split("/")[-2:])
+
+
+def injected_size(text):
+    # WHY: the frontmatter and block-level HTML comments are stripped before the file reaches context.
+    return len(_BLOCK_COMMENT.sub("", _FRONTMATTER.sub("", text, count=1)).encode("utf-8"))
+
+
+def coload_report(main):
+    """What attaches when one file is read: every ancestor directory's CLAUDE.md below the root plus every rule
+    whose `paths:` matches it. Files that attach the same set are one row; the always-loaded root CLAUDE.md and
+    rules without `paths:` are left out (a constant on every run)."""
+    # WHY imported here: the hook path never reaches this function, and it must not gain a way to fail at import.
+    from rulesfor import glob_re, rule_globs
+    listed = _git(main, "ls-files", "--cached", "--others", "--exclude-standard").splitlines()
+    files = [p for p in dict.fromkeys(listed) if not p.startswith(DOC_SKIP)]
+    size, rules, nested = {}, {}, {}
+    for p in files:
+        if not DOC_RE.search(p) or not (main / p).is_file():
+            continue
+        text = (main / p).read_text(encoding="utf-8", errors="replace")
+        size[p] = injected_size(text)
+        if p.startswith(".claude/rules/"):
+            globs = rule_globs(text)
+            if globs:
+                rules[p] = re.compile("|".join(f"(?:{glob_re(g).pattern})" for g in globs))
+        elif "/" in p:
+            nested[p.rsplit("/", 1)[0]] = p
+    sets = {}
+    for p in files:
+        if DOC_RE.search(p):
+            continue
+        parts = p.split("/")
+        members = [nested[d] for n in range(1, len(parts)) if (d := "/".join(parts[:n])) in nested]
+        members += [r for r, rx in rules.items() if rx.match(p)]
+        if members:
+            sets.setdefault(tuple(sorted(members)), []).append(p)
+    rows = sorted(({"bytes": sum(size[m] for m in k), "members": sorted(k, key=lambda m: (-size[m], m)),
+                    "files": sorted(v)} for k, v in sets.items()), key=lambda r: (-r["bytes"], r["files"][0]))
+    over = [r for r in rows if r["bytes"] > DOC_COLOAD_CAP]
+    return {"sets": rows, "size": size, "over_sets": len(over), "over_files": sum(len(r["files"]) for r in over)}
+
+
+def render_coload(c):
+    lines = ["", "一起載入：讀一個檔會掛上的子目錄 CLAUDE.md＋`paths:` 規則（bytes；frontmatter 與 HTML 註解不計，"
+                 "不含常駐的根檔與沒有 paths 的規則）",
+             f"超過 {DOC_COLOAD_CAP:,} 的有 {c['over_files']} 檔／{c['over_sets']} 組；最重 "
+             f"{min(DOC_COLOAD_TOP, len(c['sets']))} 組："]
+    for r in c["sets"][:DOC_COLOAD_TOP]:
+        shown = "、".join(f"{short_doc(m)} {c['size'][m]:,}" for m in r["members"][:4])
+        more = f"…另 {len(r['members']) - 4} 份" if len(r["members"]) > 4 else ""
+        lines.append(f"{r['bytes']:9,}  {len(r['files']):4} 檔  {r['files'][0]}")
+        lines.append(f"{'':17}{shown}{more}")
+    return "\n".join(lines)
 
 
 def kb(n):
@@ -692,6 +752,9 @@ def main(argv):
         acc = read_acceptance()
         print(render_docsize(doc_report(main_tree[0]["path"], main_tree[0]["branch"] or "HEAD",
                                         acc["last_retro"] if acc else None)))
+        # INVARIANT: only here, never in collect() — it matches every tracked file against every rule glob,
+        # and collect() runs in the SessionStart hook.
+        print(render_coload(coload_report(main_tree[0]["path"])))
         return 0
     try:
         b = collect(pathlib.Path.cwd(), deployed)

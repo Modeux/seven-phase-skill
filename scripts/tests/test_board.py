@@ -121,6 +121,42 @@ class RepoTest(unittest.TestCase):
         self.assertEqual((rows["a/CLAUDE.md"]["head"], rows["a/CLAUDE.md"]["then"]), (12_500, 10_000))
         self.assertEqual(rep["total_then"], 41_000)
 
+    def text(self, rel, body):
+        p = self.repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body, encoding="utf-8")
+
+    def test_coload_sums_what_attaches_when_one_file_is_read_and_groups_files_with_the_same_set(self):
+        scoped = lambda glob, n: f'---\npaths:\n  - "{glob}"\n---\n' + "x" * n  # noqa: E731
+        self.write("CLAUDE.md", 5_000)                                   # root: always loaded, not counted
+        self.text(".claude/rules/always.md", "y" * 7_000)                # no paths: always loaded, not counted
+        self.write("app/CLAUDE.md", 1_000)
+        self.write("app/journey/CLAUDE.md", 2_000)
+        self.text(".claude/rules/fe/wide.md", scoped("app/journey/**", 30_000))
+        self.text(".claude/rules/fe/split.md", scoped("app/journey/**", 80_000))   # split off, same glob: still loads
+        self.text(".claude/rules/fe/narrow.md", scoped("app/journey/scene*", 400))
+        for rel in ("app/journey/scene.ts", "app/journey/card.ts", "app/journey/card.css", "app/home.ts", "lib/x.go"):
+            self.write(rel, 10)
+        rep = board.coload_report(self.repo)
+        by_first = {r["files"][0]: r for r in rep["sets"]}
+        self.assertEqual(sorted(by_first), ["app/home.ts", "app/journey/card.css", "app/journey/scene.ts"])
+        self.assertEqual(by_first["app/journey/card.css"]["files"], ["app/journey/card.css", "app/journey/card.ts"])
+        self.assertEqual(by_first["app/journey/card.css"]["bytes"], 1_000 + 2_000 + 30_000 + 80_000)
+        self.assertEqual(by_first["app/journey/scene.ts"]["bytes"], 1_000 + 2_000 + 30_000 + 80_000 + 400)
+        self.assertEqual(by_first["app/journey/scene.ts"]["members"][:2],
+                         [".claude/rules/fe/split.md", ".claude/rules/fe/wide.md"])
+        self.assertEqual(by_first["app/home.ts"]["bytes"], 1_000)
+        self.assertEqual((rep["over_sets"], rep["over_files"]), (2, 3))
+        out = board.render_coload(rep)
+        self.assertIn("3 檔／2 組", out)
+        self.assertIn("fe/split.md 80,000", out)
+
+    def test_coload_leaves_out_the_frontmatter_and_block_comments_that_never_reach_context(self):
+        self.text("a/CLAUDE.md", "keep\n<!--\n" + "z" * 9_000 + "\n-->\nkeep\n`<!-- inline -->` stays\n")
+        self.write("a/f.go", 10)
+        rep = board.coload_report(self.repo)
+        self.assertEqual(rep["sets"][0]["bytes"], len("keep\n\nkeep\n`<!-- inline -->` stays\n"))
+
     def test_doc_report_lists_untracked_rule_files(self):
         self.write("CLAUDE.md", 100)
         self.commit("init", "2026-10-10")
