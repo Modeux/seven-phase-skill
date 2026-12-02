@@ -109,7 +109,7 @@ owner 要求：「跟 gemini carbon 一起優化我的工作流，品質優先�
 提案 1
 - [x] SKILL.md「排序」加拉動配額（重要 >80：每 2 個新功能後下一個任務關一簇 ≥3 條；≤80：2:1）；「已上線待驗收 >5 先批次驗完再開新任務」。
 - [x] `phases/4-plan.md` 刪第 11 條手填規則對照與 `rulesfor.py --check` 閘（`rulesfor.py` 本體留給 `mkbrief.py`；`reviewcov`／`planview` 若有檢查 `## 規則對照` 一併拿掉）；`phases/7-converge.md` 流出分析加 `[gate:…]` 標籤規則。
-- [~] `board.py`：讀 `prod-deployed` 標記拆「未上線／已上線待驗收」；`--deployed` 改名 `--verified`；ledger 記 feat commit。repo `ops/deploy.sh` 成功後打 `prod-deployed` 標記（碰部署腳本，交 owner 過目）。（12-02：board.py 部分完成；`deploy.sh` 改動稿待 owner 過目——做成推 `prod-deployed` 分支而非 tag，`git fetch` 才會跟著動）
+- [x] `board.py`：讀 `prod-deployed` 標記拆「未上線／已上線待驗收」；`--deployed` 改名 `--verified`；ledger 記 feat commit。repo `ops/deploy.sh` 成功後打 `prod-deployed` 標記（碰部署腳本，交 owner 過目）。（12-02 owner 過目後套用：推 `prod-deployed` 分支而非 tag，`git fetch` 才會跟著動；repo 改動等 owner commit）
 - [ ] 四道整類閘對到 BACKLOG「重要」既有條目（先 grep，有就改狀態為任務），各開精簡路任務，排進頭四輪拉動；出場條件＝在暫存樹或 `mutate.py` 重現歷史缺陷形狀時閘紅；閘落地時對應 `.claude/rules/` 散文縮成一行指標＋閘蓋不到的語義邊界（不整段刪）。
 提案 3
 - [x] `_usage.py` 補 `claude-fable-5-2` 價（先查 claude-api skill 的價目）；`away_spans` 把 hand-back 後被通知叫醒的時間算 away；`turns.py` 加「每顆搜尋次數」「第一次編輯時 context」。
@@ -118,7 +118,7 @@ owner 要求：「跟 gemini carbon 一起優化我的工作流，品質優先�
 - [ ] repo hook：擋前景 `while|until … sleep` 與 `pgrep` 輪詢；SubagentStop 收殘留背景程序。
 - [ ] `~/.claude/agents/go-reviewer.md`、`typescript-reviewer.md` 拿掉公版段落與 Bash，改本專案陷阱清單（第 5 家族：ctx 耗盡、鎖序、遠端扣款後本地失敗、扣費前大請求成本；TS：Signal 時序、換房 async）；`database-reviewer.md` 拿掉 Supabase／RLS／`psql` 段落。
 - [ ] `references/lanes.md`、`phases/6-review.md`：停第 6 階段常駐 grok（第 2／4 階段與碰 18+／學齡字表的包照開；`reviewcov.py` 不因少一路擋關）；UI 兩次合一次（`phases/5-implement.md` 走一趟任務書加畫面／UX 檢查清單，第 6 階段 UI lane 條件化）。
-- [ ] 刪 `~/.claude/agents/` 的 architect、code-reviewer、fastapi-reviewer、performance-optimizer（先 grep skill 與 repo 有沒有點名）。
+- [x] 刪 `~/.claude/agents/` 的 architect、code-reviewer、fastapi-reviewer、performance-optimizer（先 grep skill 與 repo 有沒有點名）。
 - [ ] 工具箱 `scripts/kaizen.py`：把 `2026-12-02-measure/method-audit-scripts/` 收進 `scripts/`，一個指令對四種工位出卡（抽樣分類、基準、產出、對策、`--since <日期>` 前後比）；`recv.py --agent-id`、`synth.py` 引入片欄、`phases/bug.md` 修 bug commit 帶 `Origin:`。
 另記
 - [ ] 查前端整包變慢（12-01 起中位 199 秒、59% 超過 3 分；驗收 53）。
