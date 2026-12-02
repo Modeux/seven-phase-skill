@@ -174,7 +174,7 @@ class HappyPathTest(Base):
         listed = re.findall(r"^- `([^`]+)`", section, re.M)
         cli = subprocess.run([sys.executable, str(SCRIPTS / "rulesfor.py"), *paths, "--root", str(self.root)],
                              capture_output=True, text=True, encoding="utf-8", check=True).stdout
-        self.assertEqual(listed, re.findall(r"^\| `([^`]+)`", cli, re.M))
+        self.assertEqual(listed, re.findall(r"^(\S+)  ← ", cli, re.M))
         self.assertEqual(sorted(listed), [".claude/rules/fe/a11y.md", ".claude/rules/go/worker.md",
                                           "web/CLAUDE.md", "web/app/CLAUDE.md"])
         self.assertIn("不要再 Read", section)
@@ -767,6 +767,68 @@ class TrailingCommentTest(Base):
         self.assertEqual(got.returncode, 0, got.all)
         self.assertIn("見 issue #7", self.text())
         self.assertIn("第 #3 節", self.text())
+
+
+GO_SRC = "package srv\n\ntype Svc struct{}\n\nfunc NewSvc() *Svc { return &Svc{} }\n\nfunc (s *Svc) Run() error { return nil }\n"
+GO_TEST = ("package srv\n\nfunc TestRun(t *testing.T) {}\n\ntype fakeRepo struct{}\n\n"
+           "func (f *fakeRepo) Get() {}\n\nfunc newFakeRepo() *fakeRepo { return nil }\n")
+
+
+class DeclTableTest(Base):
+    """12-02 proposal 3: the brief carries where named symbols live, so slices stop searching for them."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("srv/y.go", GO_SRC)
+        self.write("srv/helpers_test.go", GO_TEST)
+        self.mk("== S1\nextract: S L2\nfiles: srv/y.go\n")
+
+    def decl_section(self):
+        t = self.text()
+        self.assertIn("## 宣告位置", t)
+        return t[t.index("## 宣告位置"):]
+
+    def test_lists_target_declarations_and_sibling_test_helpers_with_lines_but_not_test_cases(self):
+        got = self.run_mk()
+        self.assertEqual(got.returncode, 0, got.all)
+        sec = self.decl_section()
+        for needle in ("`type Svc` L3", "`NewSvc` L5", "`Svc.Run` L7", "`srv/helpers_test.go`（測試）",
+                       "`type fakeRepo` L5", "`newFakeRepo` L9"):
+            self.assertIn(needle, sec)
+        self.assertNotIn("TestRun", sec)
+        self.assertNotIn("fakeRepo.Get", sec)
+
+    def test_table_is_the_last_block(self):
+        self.run_mk()
+        t = self.text()
+        self.assertLess(t.index("## 需要時再讀"), t.index("## 宣告位置"))
+
+    def test_check_ignores_line_shifts_in_the_code_the_slice_edits(self):
+        self.assertEqual(self.run_mk().returncode, 0)
+        self.write("srv/y.go", GO_SRC.replace("type Svc", "// moved\ntype Svc"))
+        got = self.run_mk("--check")
+        self.assertEqual(got.returncode, 0, got.all)
+
+    def test_check_still_catches_a_changed_excerpt_when_the_table_is_present(self):
+        self.assertEqual(self.run_mk().returncode, 0)
+        self.write("plans/SPEC.md", SPEC.replace("line two", "line two CHANGED"))
+        self.assertEqual(self.run_mk("--check").returncode, 1)
+
+    def test_ts_lists_only_specs_that_import_the_target(self):
+        self.write("web/app/store.ts", "export class Store {\n  load() {\n  }\n}\n")
+        self.write("web/app/store.flow.spec.ts", "import { Store } from './store';\nfunction makeStore() {}\n")
+        self.write("web/app/other.spec.ts", "import { Other } from './other';\nfunction makeOther() {}\n")
+        self.mk("== S1\nextract: S L2\nfiles: web/app/store.ts\n")
+        self.assertEqual(self.run_mk().returncode, 0)
+        sec = self.decl_section()
+        self.assertIn("`class Store` L1", sec)
+        self.assertIn("`makeStore` L2", sec)
+        self.assertNotIn("makeOther", sec)
+
+    def test_no_table_when_no_listed_file_exists_yet(self):
+        self.mk("== S1\nextract: S L2\nfiles: srv/new_file.go\n")
+        self.assertEqual(self.run_mk().returncode, 0)
+        self.assertNotIn("## 宣告位置", self.text())
 
 
 if __name__ == "__main__":

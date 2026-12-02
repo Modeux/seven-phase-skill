@@ -32,7 +32,10 @@ Before the first `==`: root, out, alias, shared (a slice may override it), head 
 go in every brief). Every alias is listed under 需要時再讀 in every brief. A slice writes
 <out>/<ID>-brief.md. head, extract, files and ondemand repeat. extract takes heading text (quoted when
 it has spaces or shares the line) or line ranges, in order; --first takes the first of several heading
-matches, --all the whole file. note is one literal line between excerpts. files may not exist yet.
+matches, --all the whole file. note is one literal line between excerpts. files may not exist yet;
+the ones that do (Go／TS／Python), plus the tests in their directories, also get a "宣告位置" table of
+top-level declarations with line numbers (`_decls.py`), placed last; --check ignores that table because
+it follows the code the slice itself edits.
 ondemand is a path or alias, then an optional note. over-90kb is required when head + excerpts exceed 90KB.
 
 Prints one conclusion line, then `S1  42.1KB  <path>` per ID (size = head + excerpts, the budgeted part).
@@ -51,12 +54,16 @@ import re
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import _decls  # noqa: E402
 import extract  # noqa: E402
 import rulesfor  # noqa: E402
 
 # INVARIANT: SKILL.md「任務包瘦身」budgets required reading in `wc -c` bytes, so KB here is 1000 bytes.
 LIMIT = 90000
 MAX_DETAIL = 25
+# INVARIANT: the declaration table is the brief's last block and starts with this heading; run_check cuts
+# from here to the end on both sides, so nothing may be placed after it.
+DECL_HEADING = "## 宣告位置"
 
 _DIRECTIVE = re.compile(r"^([a-z0-9-]+):(?:\s+(.*))?$")
 _SLICE = re.compile(r"^==\s*(.*)$")
@@ -377,19 +384,31 @@ class Builder:
                 paths.append(p.as_posix())
         return paths
 
-    def rule_block(self, sl):
+    def rule_block(self, sl, paths):
         if not sl.files:
             return None
         line = sl.files[0][1]
         if not (self.root / ".claude/rules").is_dir():
             self.errors.append("manifest L{} [{}]: root 底下沒有 .claude/rules，無法列規則：{}".format(line, sl.id, self.root))
             return None
-        hits = rulesfor.hits(self.root, self.rule_paths(sl))
+        hits = rulesfor.hits(self.root, paths)
         if not hits:
             self.warnings.append("manifest L{} [{}]: files 沒有命中任何規則檔".format(line, sl.id))
             return (line, "files", "## 會自動載入的規則\n這些路徑沒有命中任何規則檔。")
         listing = "\n".join("- `{}`".format(rule) for rule in hits)
         return (line, "files", "## 會自動載入的規則\n讀到該目錄的檔會自動載入，不要再 Read 一次：\n" + listing)
+
+    def decl_block(self, sl, paths):
+        """WHY: 12-02 retro — a third of agent searches were for symbols the brief named without a location;
+        a mechanical scan beats the main session hand-filling positions (expensive) or agents grepping."""
+        if not paths:
+            return None
+        rows, dropped = _decls.scan_paths(self.root, paths)
+        lines = _decls.render(rows, dropped)
+        if not lines:
+            return None
+        return (sl.files[0][1], "宣告位置", DECL_HEADING + "\n目標檔與同目錄測試的頂層宣告，行號是產生當下的（改檔後會移）。"
+                "找下面的符號就 Read 那一行附近，不必再搜；不在表上的才搜。\n" + "\n".join(lines))
 
     def ondemand_block(self, sl, sources):
         entries = {}
@@ -412,8 +431,10 @@ class Builder:
         """(text, required bytes, [(manifest line, what, block text, is line range, heading body)])."""
         heads = self.head_blocks(sl)
         excerpts, sources = self.excerpt_blocks(sl)
-        rules = self.rule_block(sl)
+        paths = self.rule_paths(sl) if sl.files else []
+        rules = self.rule_block(sl, paths)
         ondemand = self.ondemand_block(sl, sources)
+        decls = self.decl_block(sl, paths)
         shared = sl.shared or self.man.shared
         shared_block = None
         if shared:
@@ -441,7 +462,7 @@ class Builder:
                 sl.over[1], sl.id, required / 1000))
 
         parts = [header, head_text, shared_block, excerpt_text, rules[2] if rules else None,
-                 ondemand[2] if ondemand else None]
+                 ondemand[2] if ondemand else None, decls[2] if decls else None]
         text = "\n\n".join(p for p in parts if p) + "\n"
         blocks = [(line, what, body, False, None) for line, what, body in heads]
         blocks += [(line, what, body.strip("\n"), ranged, verbatim) for line, what, body, ranged, verbatim in excerpts]
@@ -486,6 +507,11 @@ def write_all(pending):
                 tmp.unlink()
 
 
+def without_decls(text):
+    i = text.find("\n\n" + DECL_HEADING + "\n")
+    return text if i < 0 else text[:i] + "\n"
+
+
 def stale_details(old, blocks):
     out, drift = [], False
     for line, what, body, ranged, verbatim in blocks:
@@ -507,7 +533,7 @@ def run_check(rows):
         if not path.is_file():
             stale += 1
             lines.append(size + "  缺檔")
-        elif path.read_bytes() != text.encode("utf-8"):
+        elif without_decls(path.read_text(encoding="utf-8")) != without_decls(text):
             stale += 1
             lines.append(size + "  過期")
             lines.extend(capped(stale_details(path.read_text(encoding="utf-8"), blocks)))

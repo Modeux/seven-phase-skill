@@ -6,6 +6,7 @@ Usage: python3 -m unittest discover -s scripts/tests -p 'test_board.py' -v
 import datetime
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -200,8 +201,14 @@ class CliTest(unittest.TestCase):
             r = self.run_board(flag)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn("--docsize", r.stdout)
-            self.assertIn("--deployed", r.stdout)
+            self.assertIn("--verified", r.stdout)
             self.assertEqual(self.written(), [], flag)
+
+    def test_the_old_deployed_flag_names_its_replacement_and_writes_nothing(self):
+        r = self.run_board("--deployed", "all")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--verified", r.stderr)
+        self.assertEqual(self.written(), [])
 
     def test_an_unknown_option_exits_2_and_writes_nothing(self):
         r = self.run_board("--halp")
@@ -213,6 +220,100 @@ class CliTest(unittest.TestCase):
         r = self.run_board("--hook", "session-start", "--halp")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("hookSpecificOutput", r.stdout)
+
+
+class PullAndProdTest(unittest.TestCase):
+    """SKILL.md「排序與拉動」(owner 12-02): the board says when the next task must be a pull, splits 等部署驗收 by
+    whether the feat commit is on prod, and says when live-but-unverified tasks pile up past 5."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.repo = pathlib.Path(self._tmp.name).resolve()
+        g(self.repo, "init", "-q", "-b", "dev")
+        self.backlog(81)
+        self.commit("init", "2026-12-01")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def backlog(self, n):
+        p = self.repo / board.BACKLOG
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("## 重要\n" + "".join(f"- [ ] **i{k}** — x\n" for k in range(n)) + "## 有感\n", encoding="utf-8")
+
+    def commit(self, subject, day):
+        env = {**os.environ, "GIT_AUTHOR_DATE": f"{day}T13:00:00", "GIT_COMMITTER_DATE": f"{day}T13:00:00"}
+        g(self.repo, "add", "-A", env=env)
+        g(self.repo, "commit", "-q", "--allow-empty", "-m", subject, env=env)
+        return g(self.repo, "rev-parse", "--short=9", "HEAD").strip()
+
+    def task(self, slug, status="deploy", commit=""):
+        d = self.repo / board.PLANS / slug
+        d.mkdir(parents=True, exist_ok=True)
+        fm = f"status: {status}\nnext: x\n" + (f"commit: {commit}\n" if commit else "")
+        (d / "PROGRESS.md").write_text(f"---\n{fm}---\n# {slug}\n", encoding="utf-8")
+
+    def run_board(self, *args):
+        script = str(pathlib.Path(__file__).resolve().parents[1] / "board.py")
+        r = subprocess.run([sys.executable, script, *args], cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_pull_is_due_after_two_new_features_and_a_pull_record_resets_the_count(self):
+        self.commit("docs(prps): before-policy 七階段記錄", "2026-12-01")
+        self.commit("docs(prps): a 七階段記錄", "2026-12-03")
+        self.assertFalse(board.pull_state(self.repo, "dev", 81)["due"])
+        self.commit("docs(prps): b 七階段記錄（精簡路）", "2026-12-04")
+        st = board.pull_state(self.repo, "dev", 81)
+        self.assertEqual((st["since"], st["due"], st["min_items"]), (["b", "a"], True, 3))
+        self.commit("docs(prps): c 七階段記錄（拉動：關 3 條重要）", "2026-12-05")
+        self.assertEqual(board.pull_state(self.repo, "dev", 81)["since"], [])
+        self.assertEqual(board.pull_state(self.repo, "dev", 80)["min_items"], 1)
+
+    def test_deploy_tasks_split_by_whether_the_feat_commit_is_on_prod_deployed(self):
+        on = self.commit("feat(x): shipped", "2026-12-03")
+        g(self.repo, "branch", "prod-deployed")
+        off = self.commit("feat(y): not yet", "2026-12-04")
+        self.task("shipped", commit=on)
+        self.task("waiting", commit=off)
+        out = self.run_board()
+        line = next(x for x in out.splitlines() if x.startswith("■ 等部署驗收"))
+        self.assertIn("已上線待驗收 1：shipped", line)
+        self.assertIn("未上線 1：waiting", line)
+
+    def test_a_rebased_feat_commit_still_reads_live_by_subject(self):
+        old = self.commit("feat(x): shipped", "2026-12-03")
+        g(self.repo, "branch", "prod-deployed")
+        g(self.repo, "reset", "-q", "--hard", "HEAD~1")
+        self.commit("feat(x): shipped", "2026-12-04")  # same subject, new hash (pull.rebase)
+        self.task("shipped", commit=g(self.repo, "rev-parse", "--short=9", "HEAD").strip())
+        self.assertNotEqual(old, g(self.repo, "rev-parse", "--short=9", "HEAD").strip())
+        self.assertIn("已上線待驗收 1：shipped", self.run_board())
+
+    def test_without_a_prod_marker_the_board_says_it_cannot_tell(self):
+        self.task("waiting", commit=self.commit("feat(y): x", "2026-12-03"))
+        self.assertIn("沒有 prod-deployed 標記", self.run_board())
+
+    def test_more_than_five_live_unverified_asks_to_verify_first_and_five_does_not(self):
+        hashes = [self.commit(f"feat(t{k}): x", "2026-12-03") for k in range(6)]
+        g(self.repo, "branch", "prod-deployed")
+        for k, h in enumerate(hashes[:5]):
+            self.task(f"t{k}", commit=h)
+        self.assertNotIn("■ 先驗收", self.run_board())
+        self.task("t5", commit=hashes[5])
+        self.assertIn("■ 先驗收：已上線待驗收 6 個", self.run_board())
+
+    def test_ledger_keeps_the_feat_commit_after_the_dir_is_deleted(self):
+        h = self.commit("feat(z): x", "2026-12-03")
+        g(self.repo, "branch", "prod-deployed")
+        self.task("gone-task", commit=h)
+        self.run_board()
+        shutil.rmtree(self.repo / board.PLANS / "gone-task")
+        self.task("other", status="doing")
+        line = next(x for x in self.run_board().splitlines() if x.startswith(f"■ {board.GONE_LABEL}"))
+        self.assertIn("已上線待驗收 1：gone-task", line)
+        self.run_board("--verified", "gone-task")
+        self.assertFalse(any(x.startswith(f"■ {board.GONE_LABEL}") for x in self.run_board().splitlines()))
 
 
 if __name__ == "__main__":

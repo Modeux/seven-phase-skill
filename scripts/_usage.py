@@ -23,13 +23,15 @@ import subprocess
 import time
 
 # WHY: per-MTok (input, cache write 5m, cache read, output) from the claude-api skill model table cached
-# 2026-09-25. Cache read is the same price on Opus 5.5 and Sonnet 5.5, so swapping models barely moves
-# a context-heavy agent's cost — update this table before trusting cross-model comparisons.
+# 2026-11-03 (Fable 5.2 and Sonnet 5.5's cache read added 12-02). A model missing here prices at $0 and
+# only shows as `unpriced` in the quality line — the 12-02 retro found every Fable 5.2 main session read
+# $0 (main session understated by ~$6k over 21 days); add a row the day a new model id appears.
 PRICES = {
     "claude-opus-5-5": (4, 5, 0.2, 20),
     "claude-opus-5": (5, 6.25, 0.5, 25),
+    "claude-fable-5-2": (8, 10, 0.2, 40),
     "claude-fable-5-1": (10, 12.5, 0.25, 50),
-    "claude-sonnet-5-5": (2, 2.5, 0.2, 10),
+    "claude-sonnet-5-5": (2, 2.5, 0.1, 10),
     "claude-sonnet-5": (2, 2.5, 0.2, 10),
     "claude-haiku-4-5-20251001": (1, 1.25, 0.1, 5),
 }
@@ -73,6 +75,7 @@ def cost_of(msg, quality=None):
     if d is None:
         if quality is not None and any(msg.tokens):
             quality["unpriced"] = quality.get("unpriced", 0) + 1
+            quality.setdefault("unpriced_models", set()).add(msg.model or "?")
         return 0.0
     return d
 
@@ -84,7 +87,9 @@ def context_of(msg):
 def quality_line(quality):
     """One line of data-quality counters, printed at the bottom of each report."""
     keys = ("unpriced", "no_usage", "no_message_id", "bad_json", "no_timestamp")
-    return "data quality: " + "  ".join(f"{k} {quality.get(k, 0)}" for k in keys)
+    line = "data quality: " + "  ".join(f"{k} {quality.get(k, 0)}" for k in keys)
+    models = quality.get("unpriced_models")
+    return line + (f"  (unpriced models, counted $0: {', '.join(sorted(models))})" if models else "")
 
 
 def encode_project_dir(path):
@@ -120,6 +125,8 @@ def project_dirs(project_dir=None, all_worktrees=False, cwd=None, checkout=None,
 # INVARIANT: these two prefixes are the harness's own notices to an agent that ended its turn waiting on a
 # background job; any other text message is the parent or the owner resuming a stopped agent.
 _NOTIFY = ("[SYSTEM NOTIFICATION", "<task-notification>")
+# INVARIANT: the tools a subagent ends its work with; the method audit (`kaizen`) keys hand-back on the same names.
+_HANDBACK = ("SubagentHandback", "StructuredOutput")
 AWAY_MIN = 60
 
 
@@ -149,8 +156,12 @@ def away_spans(events):
     acceptance rows measure exactly that wait, so it must never land in a span. A background job whose notice never
     came keeps later gaps counted as work (overstates wall, never hides a wait).
     WHY no tool-in-flight check: a parent's message reaches an agent only after its tool returns, so a text
-    message after an unanswered tool_use means the agent died mid-call — that gap is idle too."""
-    spans, bg = [], 0
+    message after an unanswered tool_use means the agent died mid-call — that gap is idle too.
+    `handed`: everything after a hand-back tool call (`_HANDBACK`) until the parent's next message, at any gap
+    size. WHY: the parent already holds the result, so background notices that wake the agent again are off the
+    critical path — 12-02 retro: one tdd-guide read 120.4 min wall, 38.7 min of it before hand-back, the rest
+    three notices re-paying 278k context. The background-job INVARIANT above holds only before hand-back."""
+    spans, bg, handed = [], 0, False
     for a, b in zip(events, events[1:]):
         c = (a.get("message") or {}).get("content")
         died = a.get("type") == "assistant" and (_texts(a) or "").startswith("API Error")
@@ -160,9 +171,20 @@ def away_spans(events):
             for x in c:
                 if isinstance(x, dict) and x.get("type") == "tool_use":
                     bg += x.get("name") == "Bash" and bool((x.get("input") or {}).get("run_in_background"))
+                    handed = handed or x.get("name") in _HANDBACK
         elif a.get("type") == "user" and (_texts(a) or "").startswith(_NOTIFY):
             bg = max(bg - 1, 0)
+        elif a.get("type") == "user" and _texts(a) is not None:
+            handed = False
         t0, t1 = _epoch(a["timestamp"]), _epoch(b["timestamp"])
+        resume = b.get("type") == "user" and _texts(b) is not None and not _texts(b).startswith(_NOTIFY)
+        if handed:
+            kind = "idle" if resume and t1 - t0 >= AWAY_MIN else "handed"
+            if kind == "handed" and spans and spans[-1][2] == "handed" and spans[-1][1] == t0:
+                spans[-1] = (spans[-1][0], t1, "handed")
+            elif t1 > t0:
+                spans.append((t0, t1, kind))
+            continue
         if t1 - t0 < AWAY_MIN:
             continue
         if died or a.get("type") == "api-request" and (b.get("type") == "api-request" or (

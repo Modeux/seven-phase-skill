@@ -9,7 +9,7 @@ owner 是產品負責人不是工程師。這套流程把方向控制權與 toke
 
 ## 硬禁令（compact 之後接回來的只有開頭這一段，所以放最前面）
 - **compact 之後先重新載入本 skill，再讀 PROGRESS**，不要靠摘要做事（接回來的只有開頭這一段，摘要會掉模型名與路數）。
-- **禁 git commit／push**，直到 owner 明說（owner 要在進歷史之前看過整包結果）。commit 形狀＝兩個：`feat(x): ...`（程式碼＋CLAUDE.md／`.claude/rules/`＋契約）與 `docs(prps): <slug> 七階段記錄`（任務目錄）。工作樹常有別人／別任務的已暫存改動：**一律 `git commit --only -F <msg> -- <明確路徑>`**（新檔先 `git add` 那幾個路徑），絕不用裸 `git commit` 或 `git add -A`。push 前 `git fetch` 並確認 ahead-only。
+- **禁 git commit／push**，直到 owner 明說（owner 要在進歷史之前看過整包結果）。commit 形狀＝兩個：`feat(x): ...`（程式碼＋CLAUDE.md／`.claude/rules/`＋契約）與 `docs(prps): <slug> 七階段記錄`（任務目錄；拉動任務加「（拉動：關 N 條重要）」，見「排序與拉動」）。工作樹常有別人／別任務的已暫存改動：**一律 `git commit --only -F <msg> -- <明確路徑>`**（新檔先 `git add` 那幾個路徑），絕不用裸 `git commit` 或 `git add -A`。push 前 `git fetch` 並確認 ahead-only。
 - **prod**：**任何 prod 查詢（DB、Langfuse 等量測 API）都先用 AskUserQuestion 問 owner**，附確切查詢、它要回答什麼、答案會怎麼改變決定；只看聚合數字也一樣要問（owner 09-28 定）。核准後由主 session 跑，subagent 一律禁打。DB 只下 SELECT；Langfuse 額度與 prod 警報輪詢器共用。不讀使用者對話內容、不印任何金鑰。
 - **不開 fast mode**（owner 11-06：「我會破產」）：單價 2 倍、走 usage credits；要快從少回合與工具下手。
 - **subagent 一律 opus-5.5，effort 只能由 agent frontmatter 決定**（`~/.claude/agents/*.md` 的 `model:`／`effort:`；prompt 寫 effort 是安慰劑；Agent 工具的 `model` 參數勿傳）。分級名單在「模型與 agent」。
@@ -20,7 +20,7 @@ owner 是產品負責人不是工程師。這套流程把方向控制權與 toke
 ## 開工第一步
 1. **問模型**：新任務開工前用 AskUserQuestion 問 owner 要不要 `/model` 切到 fable（或當時更強的模型）當主 session，**問句附成本與判準**：fable 輸入／輸出單價約 opus-5.5 的 2.5 倍，主 session 的輸出大半是思考，換模型會直接放大這筆；官方說 fable 適合目標模糊、找根因、架構決策、長時間自主工作，範圍明確的實作與收斂用 opus-5.5。推薦項依任務類型給。owner 選維持就用當前模型（預設 opus-5.5），**中途不切換**（換模型的下一回合整段重讀、沒有快取）。續接既有任務不必再問。
    - 同一則 AskUserQuestion 第二題問**分流**（精簡路／完整七階段，推薦項第一＋一句理由，判準見「分流」）。回報的行為 bug 這題改到診斷完才問；符合止血條件時連模型也不問、沿用當前模型（`phases/bug.md`）。
-2. 找現況：`.claude/PRPs/plans/<slug>/PROGRESS.md` 存在就讀它開頭的分流、階段表與「下一步」，從那裡接。不知道是哪個任務、或 owner 問「進度」：看 SessionStart 注入的進度看板，沒有就跑 `scripts/board.py`。
+2. 找現況：`.claude/PRPs/plans/<slug>/PROGRESS.md` 存在就讀它開頭的分流、階段表與「下一步」，從那裡接。看板印了「拉動」或「先驗收」就先照「全程規則」的「排序與拉動」，再開新任務。不知道是哪個任務、或 owner 問「進度」：看 SessionStart 注入的進度看板，沒有就跑 `scripts/board.py`。
 3. 讀當前階段的檔案：`phases/<n>-*.md`；精簡路讀 `phases/lean.md`；回報的行為 bug 讀 `phases/bug.md`（只讀當前這一份，別一次全讀）。
 
 | 階段 | 檔案 | 產出 |
@@ -50,7 +50,7 @@ owner 是產品負責人不是工程師。這套流程把方向控制權與 toke
 
 ## Checkpoint 協定（完整路，硬規則；第 1、6 階段不停，見第 7 條；精簡路只在交付時停，見 `phases/lean.md`）
 owner 吃過「一路衝到底、末端才發現前提錯」的虧，也要自己決定何時 compact——所以 owner 要做決定的地方都停。
-1. 結論與下一步寫進 PROGRESS.md（階段表那一列＋「## 下一步」＋「## 第 N 階段紀錄」五行：做了什麼／關鍵裁決／紅→綠或證據／閘結果／殘留），**同時改檔頭 frontmatter**：`status`（`owner` 等 owner 拍板／說繼續／commit／push、`doing` 做到一半被打斷、`blocked` 等外部、`deploy` 已 commit 剩部署驗收、`done`）＋`next`（一句話：下一步是什麼、誰要動）；任務住在 worktree 加 `worktree: <名稱>`，多包任務或階段表推不出來時加 `phase:`（如 `第三包 5/7`）。改完跑 `scripts/planview.py <slug>` 產任務頁（第 2／3／4 階段另有導讀頁；兩者的形狀見 `assets/checkpoint.md`）。精簡路在建檔與交付時各改一次；owner 說 commit 並 commit 完，改成 `status: deploy`、`next` 寫部署要點，**這一次手動跑 `python3 ~/.claude/skills/seven-phase/scripts/board.py`**（任務目錄可能在下一次開 session 前就被刪，ledger 要先存到部署要點）；其他 checkpoint 不手動跑，看板由 SessionStart hook 在 startup／`/clear`／`/compact` 重算。
+1. 結論與下一步寫進 PROGRESS.md（階段表那一列＋「## 下一步」＋「## 第 N 階段紀錄」五行：做了什麼／關鍵裁決／紅→綠或證據／閘結果／殘留），**同時改檔頭 frontmatter**：`status`（`owner` 等 owner 拍板／說繼續／commit／push、`doing` 做到一半被打斷、`blocked` 等外部、`deploy` 已 commit 剩部署驗收、`done`）＋`next`（一句話：下一步是什麼、誰要動）；任務住在 worktree 加 `worktree: <名稱>`，多包任務或階段表推不出來時加 `phase:`（如 `第三包 5/7`）。改完跑 `scripts/planview.py <slug>` 產任務頁（第 2／3／4 階段另有導讀頁；兩者的形狀見 `assets/checkpoint.md`）。精簡路在建檔與交付時各改一次；owner 說 commit 並 commit 完，改成 `status: deploy`、`commit: <feat 的短 hash>`（看板靠它判斷上線沒）、`next` 寫部署要點，**這一次手動跑 `python3 ~/.claude/skills/seven-phase/scripts/board.py`**（任務目錄可能在下一次開 session 前就被刪，ledger 要先存到部署要點）；其他 checkpoint 不手動跑，看板由 SessionStart hook 在 startup／`/clear`／`/compact` 重算。
 2. **完全停止**，白話回報：做了什麼、發現什麼、為什麼這樣決定、接下來幹嘛。
 3. 附一段可直接貼的 `/compact <摘要>`（位置、真相源檔、下一步、全程規則），用 `assets/checkpoint.md` 的形狀；**並明說現在能不能 `/clear`**（判準同檔第 6 條；owner 不要多個任務的 context 混在一起）。
 4. **等 owner 說「繼續」**才進下一階段。不得順勢往下做，也不得在回報裡先問下一階段的問題。例外兩個：第 5 階段等走一趟時先寫第 6 階段的任務書與派工單，只寫不派（`phases/5-implement.md`「等走一趟時先備第 6 階段」）；第 1、6 階段照第 7 條接著做。
@@ -65,7 +65,7 @@ owner 吃過「一路衝到底、末端才發現前提錯」的虧，也要自�
 
 ## 全程規則
 commit／push、prod 查詢、fast mode、subagent 模型、graphify 的禁令與 commit 形狀在最前面的「硬禁令」，這裡不重複。
-- **真相源**＝`.claude/PRPs/plans/<slug>/{RESEARCH,SPEC,PLAN,REVIEW,PROGRESS}.md`＋`plan-appendix/`（PLAN 的機器面：規則對照、矩陣符號／行號、測試整表；不放 repo root，會被當暫存清掉）。耐久結論另外搬進最近的子目錄 `CLAUDE.md`——任務文件會被刪；母檔開頭有「主題規則」索引的（worker、backend-golang、angular-workspace），寫進索引指向的 `.claude/rules/<area>/*.md`、不寫回母檔，沒有合適主題就新建規則檔（`paths:` 寫 repo 根相對的錨定 glob、不加 `**/`）並在母檔索引加一行。寫成 pattern：規則＋一句理由＋落點（路徑／符號／slug），不帶任務代號、日期、commit、測試名清單與實驗經過；同主題就合併改寫既有段落，不往後追加。為什麼：子目錄 CLAUDE.md 讀到就整份載入、之後每回合重讀，逐次追加會一路堆大（worker 那份曾堆到 277KB）。
+- **真相源**＝`.claude/PRPs/plans/<slug>/{RESEARCH,SPEC,PLAN,REVIEW,PROGRESS}.md`＋`plan-appendix/`（PLAN 的機器面：矩陣符號／行號、測試整表；不放 repo root，會被當暫存清掉）。耐久結論另外搬進最近的子目錄 `CLAUDE.md`——任務文件會被刪；母檔開頭有「主題規則」索引的（worker、backend-golang、angular-workspace），寫進索引指向的 `.claude/rules/<area>/*.md`、不寫回母檔，沒有合適主題就新建規則檔（`paths:` 寫 repo 根相對的錨定 glob、不加 `**/`）並在母檔索引加一行。寫成 pattern：規則＋一句理由＋落點（路徑／符號／slug），不帶任務代號、日期、commit、測試名清單與實驗經過；同主題就合併改寫既有段落，不往後追加。為什麼：子目錄 CLAUDE.md 讀到就整份載入、之後每回合重讀，逐次追加會一路堆大（worker 那份曾堆到 277KB）。
 - **主 session 讀得窄**：主 session 是整個流程裡開最久的 context，讀進的每一行到下次 compact／`/clear` 前每一回合都再付一次。讀程式碼帶行號範圍、搜尋先用 `grep -l`／`-c`／`-m` 量大小；大範圍探索派 code-explorer；agent 報告先讀 hand-back 摘要，要裁決的條目才開全文；真瀏覽器操作派 `ui-lane-reviewer`。親跑閘照舊（輸出寫檔再 grep）。
 - **註解不可信**：任何階段不得用註解、CLAUDE.md、SPEC、記憶推斷程式行為；只信執行＞程式碼。註解與行為不符＝必修 issue，誤導性註解嚴重度視同邏輯 bug。新文字不得以任務代號（「包 A」「R8」「REVIEW §x」）當唯一說明；可寫 slug。
 - **owner 溝通**：先講人話再附技術細節；技術縮寫首次出現附一句白話。拍板題一律 AskUserQuestion（推薦項排第一標 Recommended、選項寫「選了會發生什麼」、關鍵對比用文字圖 preview），一次一件事。選項先寫對使用者的差別、再寫我們的成本；對使用者沒差別就明說。
@@ -78,7 +78,10 @@ commit／push、prod 查詢、fast mode、subagent 模型、graphify 的禁令�
   - **使用者有感、而且寫得出修法**（`方向：` 是一個做法，不是「再查」）→ `## 有感`；
   - **其餘**（低項、寫不出修法的有感、已知限制、純技術債）→ 不進 BACKLOG，只留在任務的 REVIEW.md／PROGRESS.md（隨 `docs(prps)` commit 進歷史，`accept.py show <slug> REVIEW.md` 取回）。
   格式：每條 `- [ ] **白話標題** — 一句影響。方向：…。出處：\`路徑\` 條目 @<hash>｜狀態：未開／等外部：…／任務：<slug>（進行中）`；出處寫 commit 過的路徑，**不准指向 `tmp/`**（會被清掉）。開成任務就改狀態，做完就刪那一行。看板（`board.py`）只讀這兩組；其他 `## ` 標題底下有條目、或出處指向 `tmp/`，看板會報數。11-10 以前的「其餘」「已知限制」在 `.claude/PRPs/BACKLOG-archive.md`（看板不讀；第 7 階段查「同類以前出現過」時一起 grep）。為什麼：owner push 時會刪任務目錄，所以要有個家；但寫進去不會被做的條目只是庫存，還把重要的埋住（history 11-10 Backlog 入口列）。
-- **排序**：backlog、後續小包與 ROADMAP 依「重要（錢、權限、未成年、全站可用性、資料遺失）＞使用者有感」排（owner 10-06：「優先重要功能跟使用者有感功能，其餘收斂」）。
+- **排序與拉動**：backlog、後續小包與 ROADMAP 依「重要（錢、權限、未成年、全站可用性、資料遺失）＞使用者有感」排（owner 10-06：「優先重要功能跟使用者有感功能，其餘收斂」）。開新任務前照看板做兩件事（owner 12-02 採用）：
+  - **拉動配額**：BACKLOG `## 重要` 超過 80 條時，每記錄完 2 個新功能，下一個任務關掉一簇 ≥3 條重要（同一塊程式、一包修得完）；80 條以下維持 2:1、條數不限。看板該拉時印「拉動」一行（數最近一個帶「拉動」的記錄 commit 之後記錄了幾個別的任務）；拉動任務的記錄 commit 寫 `docs(prps): <slug> 七階段記錄（拉動：關 N 條重要）`。頭四次拉動做四道整類閘（`phases/7-converge.md`「整類閘標籤」四個家族，各自精簡路小包，出場條件＝在暫存樹或 `mutate.py` 重現歷史缺陷形狀時閘會紅）。止血（`phases/bug.md`）不受配額限制、也不算新功能；owner 指定先做的新功能照做，回報寫一句「這次跳過拉動」。
+  - **已上線待驗收超過 5 個，先批次驗收再開新任務**：看板把等部署驗收拆成「未上線／已上線待驗收」（依 `origin/prod-deployed`，`ops/deploy.sh` 部署成功後更新），超過 5 個時印一行；主 session 先提議一次批次驗收（`pm-acceptance`，或 owner 自己點），驗完 `board.py --verified <slug…>`。
+  - 為什麼：重要 BACKLOG 21 天新增 39、關 2，32 個任務掛「等部署驗收」分不出沒上線還是忘了結；兩個新功能平均新增約 2.3 條重要，一次關 ≥3 條水位才會降（`retros/2026-12-02-tps-carbon.md` §7）。
 - **修→重走的迴圈要停損**（owner 10-19；第 5／7 階段與精簡路的「修片→重走」都適用）：
   - 走查找到的「低」不開修片：照「backlog 的家」分流（低項屬「其餘」，只留任務記錄、不進 BACKLOG），或在 checkpoint 交 owner 目視；「中」以上才修。
   - 重走只量剛修的條目、沿用既有腳本（套件用 `run_kit.mjs`）；抽樣回歸只在 checkpoint 前跑一次。

@@ -118,12 +118,20 @@ class Base(Harness):
         return [*a, *extra]
 
     def recv(self, *extra, script=RECV, **kw):
+        # WHY: since 12-02 only --apply runs the gates, so a gate, drift or coverage-at-gate test written against a
+        # dry run would pass without running anything. Default to the real receipt; dry() is the explicit dry run.
+        if "apply" not in kw:
+            kw["apply"] = True
+            kw.setdefault("progress", self.progress)
         r = self.run_tool(script, *self.args(*extra, **kw), timeout=90)
         r.first = r.stdout.splitlines()[0] if r.stdout.strip() else ""
         return r
 
     def apply(self, *extra, **kw):
         return self.recv(*extra, apply=True, progress=self.progress, **kw)
+
+    def dry(self, *extra, **kw):
+        return self.recv(*extra, apply=False, **kw)
 
     def inproc(self, *extra, **kw):
         buf = io.StringIO()
@@ -326,9 +334,9 @@ class ScopeTest(Base):
         self.change()
         f = self.tmp / "scope.txt"
         f.write_text("# 這片的範圍\n\nbackend-golang/internal/logger/**\n", encoding="utf-8")
-        self.assertEqual(self.recv("--scope-file", f, scope=()).returncode, 0)
+        self.assertEqual(self.dry("--scope-file", f, scope=()).returncode, 0)
         f.write_text("backend-golang/internal/tag/**\n", encoding="utf-8")
-        self.assertRejected(self.recv("--scope-file", f, scope=()), "scope")
+        self.assertRejected(self.dry("--scope-file", f, scope=()), "scope")
 
     def test_scope_file_problems_are_tool_errors(self):
         self.change()
@@ -368,7 +376,7 @@ class CoverageTest(Base):
                      f"--pkg {self.slice}/backend-golang/internal/logger",
                      "--pkg ./internal/logger/...", "--pkg ./internal/...", "--pkg ./...", ""):
             with self.subTest(spec=spec):
-                self.assertEqual(self.recv(gates=(f"go {spec}".strip(),)).returncode, 0)
+                self.assertEqual(self.dry(gates=(f"go {spec}".strip(),)).returncode, 0)
 
     def test_all_covers(self):
         self.change()
@@ -394,8 +402,8 @@ class CoverageTest(Base):
 
     def test_testdata_file_belongs_to_the_enclosing_package(self):
         self.change("backend-golang/internal/logger/testdata/fix.go", "package fix // x\n")
-        self.assertEqual(self.recv().returncode, 0)
-        self.assertRejected(self.recv(gates=("go --pkg ./internal/tag",)), "coverage")
+        self.assertEqual(self.dry().returncode, 0)
+        self.assertRejected(self.dry(gates=("go --pkg ./internal/tag",)), "coverage")
 
     def test_build_and_vet_run_no_tests_so_they_do_not_cover(self):
         self.change()
@@ -826,20 +834,35 @@ class DriftTest(Base):
 
 
 class DryRunTest(Base):
-    def test_dry_run_writes_nothing_to_main_or_progress_and_says_so(self):
+    def test_dry_run_writes_nothing_to_main_or_progress_and_runs_no_gate(self):
+        # WHY: 12-02 retro — the gates run once, under --apply; a dry run that ran them doubled every receipt.
         self.change()
         before = self.main_state()
-        r = self.recv(progress=self.progress)
+        r = self.dry(progress=self.progress)
         self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertRegex(r.first, r"^RECV S1 DRY-RUN-OK files=1 gates=3 out=\S+recv-S1\.out$")
-        self.assertIn("未合回", r.stdout)
-        self.assertEqual(len(self.calls("go")), 1)
+        self.assertRegex(r.first, r"^RECV S1 DRY-RUN-OK files=1 gates=0 out=\S+recv-S1\.out$")
+        self.assertIn("未合回、未跑閘", r.stdout)
+        self.assertEqual(self.calls("go"), [])
+        self.assertEqual(self.calls("go-vet"), [])
         self.assertNothingMerged(before)
+
+    def test_dry_run_still_refuses_what_needs_no_execution(self):
+        self.change()
+        self.assertRejected(self.dry(gates=("go --pkg ./internal/tag",)), "coverage")
+        self.assertRejected(self.dry(scope=("backend-golang/internal/tag/**",)), "scope")
+        self.assertRejected(self.dry("--require", "tmp/S1-red-run.out"), "require")
+
+    def test_apply_runs_each_gate_exactly_once(self):
+        self.change()
+        r = self.apply()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertRegex(r.first, r"^RECV S1 APPLIED files=1 gates=3 ")
+        self.assertEqual(len(self.calls("go")), 1)
 
     def test_dry_run_with_the_default_out_dir_writes_nothing_to_main(self):
         self.change()
         before = self.main_state()
-        r = self.recv(out_dir=False)
+        r = self.dry(out_dir=False)
         self.assertEqual(r.returncode, 0, r.stdout)
         out = r.first.rsplit("out=", 1)[1]
         self.assertTrue(pathlib.Path(out).is_file())
@@ -848,7 +871,7 @@ class DryRunTest(Base):
 
     def test_dry_run_lists_what_only_the_main_session_can_judge_as_undone(self):
         self.change()
-        r = self.recv()
+        r = self.dry()
         lines = r.stdout.splitlines()
         at = next(i for i, x in enumerate(lines) if x.startswith("待主 session 判斷"))
         for label in JUDGE_LABELS:
@@ -865,7 +888,7 @@ class DryRunTest(Base):
         self.change()
         marker = self.tmp / "board-ran"
         script = self.tools_with_board(f"open({str(marker)!r}, 'w').close()\n")
-        r = self.recv(script=script, no_board=False)
+        r = self.dry(script=script, no_board=False)
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertFalse(marker.exists())
 
@@ -1302,6 +1325,8 @@ class AutoVetTest(Base):
                            "!smoke && linux && go1.22"):
             with self.subTest(constraint=constraint):
                 self.reset_slice()
+                g(self.main, "checkout", "--", ".")
+                g(self.main, "clean", "-fdq")
                 self.log_path.unlink(missing_ok=True)
                 self.tagged(constraint)
                 self.assertEqual(self.recv().returncode, 0)
@@ -1447,7 +1472,7 @@ class ScopeProbeTest(Base):
         for scope in ("backend-golang/**/*.go", "backend-golang/*/*/*", "backend-golang/internal/*/logger.go",
                       "*/internal/logger/logger.go"):
             with self.subTest(scope=scope):
-                self.assertEqual(self.recv(scope=(scope,)).returncode, 0)
+                self.assertEqual(self.dry(scope=(scope,)).returncode, 0)
 
 
 class CoverageRulesTest(Base):
@@ -1487,14 +1512,14 @@ class CoverageRulesTest(Base):
                 with self.subTest(path=path, gate=gate_arg):
                     self.reset_slice()
                     self.change(path, "changed\n")
-                    r = self.recv(gates=(gate_arg,), scope=(path,))
+                    r = self.dry(gates=(gate_arg,), scope=(path,))
                     self.assertRejected(r, "coverage")
                     self.assertIn(path, r.stdout)
             for gates in enough:
                 with self.subTest(path=path, gates=gates):
                     self.reset_slice()
                     self.change(path, "changed\n")
-                    r = self.recv(gates=gates, scope=(path,))
+                    r = self.dry(gates=gates, scope=(path,))
                     self.assertEqual(r.returncode, 0, r.stdout)
 
     def test_allow_narrow_releases_each_rule_and_names_the_file(self):
@@ -1516,12 +1541,12 @@ class CoverageRulesTest(Base):
     def test_fe_include_does_not_satisfy_a_workspace_file(self):
         path = "angular-workspace/package.json"
         self.change(path, "changed\n")
-        r = self.recv("--allow-narrow", "x", gates=(f"fe --project frontend --include {FE_SPEC}", "fe --project admin"),
+        r = self.dry("--allow-narrow", "x", gates=(f"fe --project frontend --include {FE_SPEC}", "fe --project admin"),
                       scope=(path,))
         self.assertEqual(r.returncode, 0, r.stdout)
         self.reset_slice()
         self.change(path, "changed\n")
-        self.assertRejected(self.recv(gates=(f"fe --project frontend --include {FE_SPEC}", "fe --project admin"),
+        self.assertRejected(self.dry(gates=(f"fe --project frontend --include {FE_SPEC}", "fe --project admin"),
                                       scope=(path,)), "coverage")
 
     def test_python_source_stays_refused_even_with_allow_narrow(self):

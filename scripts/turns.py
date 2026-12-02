@@ -17,6 +17,10 @@ asked), tool-side stalls (tool_use → tool_result ≥10 min: AskUserQuestion op
 cold rewrites (a message whose cache write is ≥50k tokens and ≥50% of its context) by cause: owner
 wait ≥ TTL, a tool call ≥ TTL, a model stall ≥ TTL, first message (startup), other (compact／clear／
 edit). TTL is read per message: the main session writes 1h caches, every subagent 5m (`5m%`).
+"srch" = median searches per run (Grep／Glob calls and Bash commands led by grep／rg／find／ls／fd／tree／
+git grep／git ls-files／graphify query|affected|path|explain — the same regex as the 12-02 method audit);
+"ctx@ed" = median context of the message holding a run's first Edit／Write／MultiEdit／NotebookEdit (runs
+that never edit are left out; "ed" = how many did).
 
 Reading it: cost ≈ turns × context, so the lever is fewer messages or a smaller context, not tool
 latency (Read 0.07 s, hooks ≤1 s). A tool_use line's timestamp is when the model started streaming
@@ -29,6 +33,7 @@ import datetime
 import glob
 import json
 import pathlib
+import re
 import sys
 import time
 
@@ -36,6 +41,11 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from _usage import PRICES, CACHE_1H_MULT, agent_files, project_dirs, split_tokens  # noqa: E402
 
 READ_ONLY = {"Read", "Grep", "Glob", "LSP"}
+EDITS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+# INVARIANT: same pattern as the 12-02 method audit (`retros/2026-12-02-measure/method-audit-scripts/audit_tl.py`
+# SEARCH), so "srch" stays comparable with the retro's 18.6%-of-steps baseline; change both or neither.
+SEARCH_CMD = re.compile(r"^(cd [^;&]+(&&|;) *)?(grep|rg|find|ls|git grep|git ls-files|fd|tree|"
+                        r"graphify (query|affected|path|explain))\b")
 STALL = 600
 TTL = 3600
 COLD_MIN = 50_000
@@ -75,6 +85,15 @@ class Group:
         self.ttl = collections.Counter()
         self.owner_waits = []
         self.reseen = 0
+        self.searches = []
+        self.unpriced_models = set()
+        self.first_edit_ctx = []
+
+
+def is_search(name, inp):
+    if name in ("Grep", "Glob"):
+        return True
+    return name == "Bash" and bool(SEARCH_CMD.search(((inp or {}).get("command") or "").lstrip()))
 
 
 def scan(path, label, g, since):
@@ -95,18 +114,21 @@ def scan(path, label, g, since):
     last_tool_wait = 0.0
     max_tool_wait = 0.0
     seen_ids = set()
+    searches, first_edit, in_window = 0, None, False
 
     def finish():
-        nonlocal cur, prev_ctx, prev_single_ro, first_msg, seen_reads, last_stall_before
+        nonlocal cur, prev_ctx, prev_single_ro, first_msg, seen_reads, last_stall_before, in_window
         if cur is None:
             return
         tokens = tuple(cur["tokens"])
         ctx = sum(tokens[:4])
         if cur["ts"] >= since:
+            in_window = True
             g.msgs += 1
             cost, write = price(cur["model"], tokens)
             if cost is None:
                 g.unpriced += 1
+                g.unpriced_models.add(cur["model"] or "?")
                 cost, write = 0.0, 0.0
             g.cost += cost
             g.ctx.append(ctx)
@@ -206,6 +228,10 @@ def scan(path, label, g, since):
                     if b.get("type") == "tool_use":
                         name = b.get("name") or "?"
                         pending[b.get("id")] = (t, name)
+                        if t >= since:
+                            searches += is_search(name, b.get("input"))
+                            if first_edit is None and name in EDITS:
+                                first_edit = sum(tokens[:4])
                         if name == "Read":
                             inp = b.get("input") or {}
                             key = (inp.get("file_path"), inp.get("offset"), inp.get("limit"))
@@ -235,6 +261,10 @@ def scan(path, label, g, since):
                             dup_pending.discard(b.get("tool_use_id"))
             prev_user_ts, prev_user_kind = t, kind
     finish()
+    if in_window:
+        g.searches.append(searches)
+        if first_edit is not None:
+            g.first_edit_ctx.append(first_edit)
 
 
 def med(xs, q=0.5):
@@ -273,7 +303,8 @@ def main():
     print("per agent run" if wanted else f"last {a.days:g} days")
     print(f"{'group':44} {'runs':>4} {'msgs':>6} {'$':>7} {'ctx med':>8} {'p90':>6} {'call/msg':>8} {'1-call%':>7} "
           f"{'batch%':>6} {'dupRd':>5} {'mStall':>6} {'h':>5} {'tStall':>6} {'h':>5} "
-          f"{'cold$':>6} {'owner$':>6} {'tool$':>5} {'stall$':>6} {'other$':>6} {'5m%':>4}")
+          f"{'cold$':>6} {'owner$':>6} {'tool$':>5} {'stall$':>6} {'other$':>6} {'5m%':>4} "
+          f"{'srch':>5} {'ctx@ed':>7} {'ed':>4}")
     for name, g in sorted(groups.items(), key=lambda kv: -kv[1].cost):
         if g.msgs == 0:
             continue
@@ -283,9 +314,12 @@ def main():
               f"{g.calls/g.msgs:8.2f} {g.tools['1']/g.msgs*100:6.0f}% {g.batchable/g.msgs*100:5.0f}% "
               f"{g.dup_reads:5} {len(g.model_stalls):6} {ms_h:5.1f} {len(g.tool_stalls):6} {ts_h:5.1f} "
               f"{sum(g.cold.values()):6.0f} {g.cold['owner wait≥ttl']:6.0f} {g.cold['tool call≥ttl']:5.0f} "
-              f"{g.cold['model stall≥ttl']:6.0f} {g.cold['other'] + g.cold['startup']:6.0f} {g.ttl['5m']/max(g.msgs,1)*100:3.0f}%")
+              f"{g.cold['model stall≥ttl']:6.0f} {g.cold['other'] + g.cold['startup']:6.0f} {g.ttl['5m']/max(g.msgs,1)*100:3.0f}% "
+              f"{med(g.searches):5} {med(g.first_edit_ctx)/1000:6.0f}k {len(g.first_edit_ctx):4}")
     tot = sum(g.cost for g in groups.values())
-    print(f"total ${tot:.0f}; unpriced msgs {sum(g.unpriced for g in groups.values())}")
+    um = sorted(set().union(*(g.unpriced_models for g in groups.values())))
+    print(f"total ${tot:.0f}; unpriced msgs {sum(g.unpriced for g in groups.values())}"
+          + (f" (counted $0: {', '.join(um)})" if um else ""))
     gm = groups.get("main")
     if gm and gm.msgs:
         print("\nmain $ by context bucket: " + "  ".join(f"{k} ${v:.0f} ({v/gm.cost*100:.0f}%)" for k, v in

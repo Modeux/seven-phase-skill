@@ -266,6 +266,8 @@ class CliTest(unittest.TestCase):
                     {"agentType": "tdd-guide", "description": "t"})
         out = run("agentcost.py", "--project-dir", str(self.proj), "--days", "3")
         self.assertRegex(out, r"unpriced[^\n]*\b1\b")
+        # WHY: 12-02 retro — Fable 5.2 sat unpriced for weeks behind a bare count; the line must name the model.
+        self.assertIn("claude-unknown-9", out)
 
     def test_taskcost_attributes_workflow_agent_and_main_turns(self):
         ts = iso(3600)
@@ -335,7 +337,26 @@ class AwaySpansTest(unittest.TestCase):
     def test_resume_message_after_agent_stopped_is_idle(self):
         self.assertEqual(self.kinds([user("go", iso(3000)),
                                      asst("m1", None, iso(2999), content=tool_use("h1", "StructuredOutput")),
-                                     tool_result("h1", iso(2998)), user(RESUME, iso(1000))]), [(1998, "idle")])
+                                     tool_result("h1", iso(2998)), user(RESUME, iso(1000))]), [(1, "handed"), (1998, "idle")])
+
+    def test_background_notices_after_hand_back_are_away_not_work(self):
+        # 12-02 retro shape: hand-back with a background wait job still out; notices wake it twice afterwards.
+        self.assertEqual(self.kinds([user("go", iso(3000)),
+                                     asst("m1", None, iso(2999), content=tool_use("b1", "Bash", command="x", run_in_background=True)),
+                                     tool_result("b1", iso(2998)),
+                                     asst("m2", None, iso(2900), content=tool_use("h1", "SubagentHandback", message="done")),
+                                     tool_result("h1", iso(2899)), user(NOTIFY, iso(1500)),
+                                     asst("m3", None, iso(1490), content=tool_use("t1", "Bash", command="ls")),
+                                     tool_result("t1", iso(1480)), asst("m4", None, iso(1470)), user(NOTIFY, iso(200)),
+                                     asst("m5", None, iso(190))]), [(2710, "handed")])
+
+    def test_parent_message_after_hand_back_ends_handed_and_restores_background_wait_as_work(self):
+        self.assertEqual(self.kinds([user("go", iso(3000)),
+                                     asst("m1", None, iso(2999), content=tool_use("h1", "SubagentHandback", message="r1")),
+                                     tool_result("h1", iso(2998)), user(RESUME, iso(2990)),
+                                     asst("m2", None, iso(2989), content=tool_use("b1", "Bash", command="x", run_in_background=True)),
+                                     tool_result("b1", iso(2988)), asst("m3", None, iso(2987)), user(NOTIFY, iso(1800)),
+                                     asst("m4", None, iso(1790))]), [(9, "handed")])
 
     def test_resume_message_while_own_background_job_runs_is_work(self):
         self.assertEqual(self.kinds([user("go", iso(3000)),
@@ -385,6 +406,37 @@ class AwayInReportsTest(unittest.TestCase):
         lines = out.splitlines()
         cols = dict(zip(lines[0].split()[1:], lines[1].split()[2:]))  # `started` prints as date + time
         self.assertEqual((cols["wall"], cols["away"], cols["gen%"], cols["wait%"]), ("0.5", "33.3", "67", "33"), out)
+
+
+class TurnsSearchAndFirstEditTest(unittest.TestCase):
+    """turns.py's srch／ctx@ed columns are the 12-02 proposal-3 acceptance yardstick (tdd-guide searches −30%)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.proj = pathlib.Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_counts_search_tools_and_search_led_bash_and_context_at_first_edit(self):
+        write_agent(self.proj / "sid1", "a1", [
+            user("go", iso(600)),
+            asst("m1", usage(cr=10_000), iso(590), content=tool_use("t1", "Grep", pattern="Foo")),
+            tool_result("t1", iso(589)),
+            asst("m2", usage(cr=20_000), iso(580), content=tool_use("t2", "Bash", command="cd backend && grep -rn Foo .")),
+            tool_result("t2", iso(579)),
+            asst("m3", usage(cr=30_000), iso(570), content=tool_use("t3", "Bash", command="go test ./... | grep FAIL")),
+            tool_result("t3", iso(569)),
+            asst("m4", usage(cr=150_000), iso(560), content=tool_use("t4", "Edit", file_path="a.go")),
+            tool_result("t4", iso(559)),
+            asst("m5", usage(cr=200_000), iso(550), content=tool_use("t5", "Write", file_path="b.go")),
+            tool_result("t5", iso(549)),
+        ], {"agentType": "tdd-guide", "description": "t"})
+        out = run("turns.py", "--project-dir", str(self.proj), "--days", "1")
+        header = next(line for line in out.splitlines() if line.startswith("group"))
+        row = next(line for line in out.splitlines() if line.startswith("tdd-guide"))
+        cols = dict(zip(header.split()[-3:], row.split()[-3:]))
+        self.assertEqual(cols, {"srch": "2", "ctx@ed": "150k", "ed": "1"}, out)
 
 
 if __name__ == "__main__":

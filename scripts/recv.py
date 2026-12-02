@@ -10,8 +10,11 @@ Usage:
       [--require FILE ...] [--allow-narrow "reason" | --allow-narrow-file F] [--allow-revert S1:path ...]
       [--allow-root-moved "reason" | --allow-root-moved-file F] [--out-dir D] [--progress PROGRESS.md] [--no-board] [--apply]
 
-Without --apply it only checks: nothing is copied, PROGRESS is not written, the board does not run.
---apply needs --progress, which must already exist.
+Without --apply it only checks what needs no execution: delivered files, scope, coverage, mutation recovery, flags
+and the merge_back dry run. No gate runs, nothing is copied, PROGRESS is not written, the board does not run.
+--apply runs the gates once and merges only if they pass; it needs --progress, which must already exist.
+WHY: 12-02 retro — a dry run that ran the gates and an --apply that ran them again doubled every receipt's gate time;
+the gates' verdict and the merge must come from the same run anyway (drift check), so the dry run cannot reuse it.
 
 --gate: gate.py arguments without --tree/--out/--expect (recv owns them) and without --overlay (the gate must test
         the files being merged). `ai` without --repo uses --root. Quote it as one argument.
@@ -44,13 +47,13 @@ Named for judgement and never cut from stdout: files no rule covers, changed tes
 files only another platform compiles, and `這包沒有測試跑到：X` for a changed package where no go gate ran a test (a hint,
 not a refusal: packages without tests exist).
 
-Steps, stopping at the first failure:
+Steps, stopping at the first failure (a dry run stops after coverage):
   preflight (no unrecovered mutate.py on the tree: `mutate.py --tree T --recover`; no skip-worktree or assume-unchanged
   flag; --root at the snapshot's HEAD), require, preflight (merge_back dry run), scope, coverage,
-  gate (only GREEN and RED-KNOWN pass), drift (file list and sha equal before and after the gates),
+  gate (--apply only; only GREEN and RED-KNOWN pass), drift (file list and sha equal before and after the gates),
   merge (exactly the list the drift check passed), verify (main sha equals what the gates ran), progress, board.
 
-Exit: 0 dry run passed or applied; 1 rejected at any step; 2 tool error, including anything failing after the merge
+Exit: 0 dry run passed (gates=0) or applied; 1 rejected at any step; 2 tool error, including anything failing after the merge
       (first line MERGED-BUT-FAILED:<step>); 75 dockerslot gave up waiting, retry.
 
 First stdout line: RECV <slice> <DRY-RUN-OK|APPLIED|REJECTED:<step>|TOOL-ERROR|MERGED-BUT-FAILED:<step>>
@@ -793,13 +796,15 @@ def receive(a, r):
     before = preflight(a, r)
     check_scope(a, r)
     check_coverage(a, r)
-    # WHY: the vets take seconds and the named gates can take minutes, so a slice that does not compile fails fast.
-    run_gates(auto_gates(a, r) + a.gates, r)
-    note_untested_packages(r)
-    check_drift(a, before)
+    specs = auto_gates(a, r) + a.gates
     if not a.apply:
+        r.gate_lines = [f"未跑（預演）: {s.raw}" for s in specs]
         r.status = "DRY-RUN-OK"
         return
+    # WHY: the vets take seconds and the named gates can take minutes, so a slice that does not compile fails fast.
+    run_gates(specs, r)
+    note_untested_packages(r)
+    check_drift(a, before)
     merge(a, r, before)
     # WHY: compared against what the gates ran, not the tree as it is now; a write after the drift check is copied
     # by merge_back and would agree with a fresh read of the tree.
@@ -837,7 +842,7 @@ def render(r):
     head = [first]
     passed = r.status in ("DRY-RUN-OK", "APPLIED")
     if r.status == "DRY-RUN-OK":
-        head.append("未合回。機械檢查通過不等於收件通過，下列判斷還沒做。")
+        head.append("未合回、未跑閘（閘只在 --apply 跑一次，綠了才合回）。機械檢查通過不等於收件通過，下列判斷還沒做。")
     elif r.status == "APPLIED":
         head.append("已合回。機械檢查通過不等於收件通過，下列判斷還沒做。")
     if r.narrow_reason is not None:

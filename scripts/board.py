@@ -10,20 +10,29 @@ writes <main checkout>/tmp/progress/board.html and prints a short summary.
   board.py --hook session-start   # write HTML, emit SessionStart hook JSON
   board.py --docsize              # size of every CLAUDE.md／.claude/rules file: now, vs HEAD, vs last retro;
                                   # then what loads together when one file is read (heaviest sets)
-  board.py --deployed <slug…|all> # full run that also drops those gone-dir tasks from the ledger (owner said deployed)
+  board.py --verified <slug…|all> # full run that also drops those gone-dir tasks from the ledger (verified on prod)
   board.py -h | --help            # this text; writes nothing
 Any other option exits 2 instead of running.
 
 Besides tasks it shows the process items: 驗收到期 (rows of the skill's ACCEPTANCE.md 待驗 whose date
-has come), tasks recorded since the last retro (ACCEPTANCE.md 檢討紀錄), and oversized instruction files.
+has come), tasks recorded since the last retro (ACCEPTANCE.md 檢討紀錄), oversized instruction files, and the
+two pull signals of SKILL.md「排序與拉動」: 拉動 (2 new features recorded since the last pull task) and 先驗收
+(more than 5 tasks live on prod but not verified).
+
+Deploy split: tasks at status deploy, and gone-dir tasks, read 已上線待驗收 when their feat commit is reachable from
+`origin/prod-deployed` (falling back to a local `prod-deployed` branch or tag), which ops/deploy.sh moves after a
+healthy deploy; else 未上線. Compared by subject, since pull.rebase re-creates commits under new hashes. The feat
+commit is frontmatter `commit:` (kept in the ledger after the dir is deleted), else any commit naming the slug.
 
 PROGRESS.md frontmatter is the only hand-written part (checkpoint step 1):
   ---
   status: owner
   next: 一句話：下一步是什麼、誰要動
   worktree: chat-video
+  commit: 5679562e4
   ---
-status ∈ owner | doing | blocked | deploy | done; worktree and phase are optional
+status ∈ owner | doing | blocked | deploy | done; worktree, phase and commit (the feat commit, written once it
+exists) are optional
 (phase overrides the value derived from the stage table). Phase dots, commit/push
 state, umbrella children and age are derived, never written.
 """
@@ -50,6 +59,16 @@ ACCEPTANCE = pathlib.Path(__file__).resolve().parents[1] / "ACCEPTANCE.md"
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 RECORD_RE = re.compile(r"^docs\(prps\): (\S+) .*七階段記錄")
 RETRO_EVERY = 5
+# INVARIANT: ops/deploy.sh pushes HEAD to `prod-deployed` after the health checks pass; a branch, not a tag, so a
+# plain `git fetch` moves `origin/prod-deployed` (a moved tag is refused without --force). Order = lookup order.
+PROD_REFS = ("refs/remotes/origin/prod-deployed", "refs/heads/prod-deployed", "refs/tags/prod-deployed")
+# WHY: SKILL.md「排序與拉動」(owner 12-02): with more than LIVE_WIP tasks live but unverified, verify in a batch
+# before opening a new task; every PULL_EVERY new features, the next task closes a cluster of 重要 BACKLOG items,
+# at least PULL_MIN_ITEMS of them while 重要 is above PULL_HIGH (two features add ~2.3 重要 on average).
+LIVE_WIP, PULL_EVERY, PULL_HIGH, PULL_MIN_ITEMS = 5, 2, 80, 3
+# WHY: records before the policy was adopted (12-02 retro, after the day's first two records) do not count.
+PULL_SINCE = "2026-12-02T12:00:00"
+PULL_MARK = "拉動"
 # WHY: the 10-05／10-06 slimming (24 CLAUDE.md 1.35MB → 0.68MB) regrew to 1.12MB in 11 days under a text-only
 # 「合併改寫、不往後追加」rule; a nested CLAUDE.md is reloaded every turn once read, so size is recurring cost.
 DOC_CAP, DOC_GROWTH, DOC_GROWTH_MIN = 40_000, 0.20, 2_000
@@ -176,8 +195,8 @@ def commit_info(tree):
     return info
 
 
-def sync_ledger(main, tasks, state_of, deployed=()):
-    """Snapshot every live task that isn't done; a task whose dir is gone stays until marked deployed."""
+def sync_ledger(main, tasks, state_of, verified=(), live_of=lambda slug, feat: None):
+    """Snapshot every live task that isn't done; a task whose dir is gone stays until marked verified."""
     path = main / LEDGER
     try:
         led = json.loads(path.read_text(encoding="utf-8"))
@@ -192,8 +211,9 @@ def sync_ledger(main, tasks, state_of, deployed=()):
         led[slug] = {"status": t["status"], "next": t["next"], "phase": t["phase"], "parent": t.get("parent", ""),
                      "umbrella": bool(t["children"]), "tree": t["tree"], "rel": t["rel"],
                      "record": t["record"] or prev.get("record", ""), "section": t["section"],
+                     "feat": t["fm"].get("commit", "") or prev.get("feat", ""),
                      "first_seen": prev.get("first_seen", now), "last_seen": now}
-    removed = [s for s in list(led) if s not in tasks and ("all" in deployed or s in deployed)]
+    removed = [s for s in list(led) if s not in tasks and ("all" in verified or s in verified)]
     for s in removed:
         del led[s]
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -201,7 +221,7 @@ def sync_ledger(main, tasks, state_of, deployed=()):
     tmp.write_text(json.dumps(led, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(path)
     newest_first = sorted(led.items(), key=lambda kv: kv[1]["last_seen"], reverse=True)
-    gone = [dict(e, slug=s, git=None if e["umbrella"] else state_of(s), age=age(e["last_seen"]))
+    gone = [dict(e, slug=s, git=None if e["umbrella"] else state_of(s), age=age(e["last_seen"]), live=live_of(s, e.get("feat", "")))
             for s, e in newest_first if s not in tasks]
     return gone, removed
 
@@ -231,6 +251,42 @@ def git_state(slug, commits, base_set, up_set, base):
     if all(hs & base_set for hs in subjects.values()):
         return "local", "已 commit · 未 push"
     return "branch", f"有 commit 未合進 {base}"
+
+
+def prod_subjects(main):
+    """(ref, subjects reachable from it) for the first prod-deployed ref that exists, else (None, set())."""
+    for ref in PROD_REFS:
+        if _git(main, "rev-parse", "--verify", "-q", ref).strip():
+            return ref.split("/", 2)[-1], set(_git(main, "log", "--format=%s", ref).splitlines())
+    return None, set()
+
+
+def live_state(slug, feat, commits, prod):
+    """True／False whether the task's feat commit is on prod; None when there is no prod marker or no commit."""
+    ref, subjects = prod
+    if ref is None:
+        return None
+    if feat:
+        mine = {s for h, s in commits if h.startswith(feat)}
+    else:
+        pat = re.compile(rf"(?<![A-Za-z0-9-]){re.escape(slug)}(?![A-Za-z0-9-])")
+        mine = {s for _h, s in commits if pat.search(s)}
+    return bool(mine & subjects) if mine else None
+
+
+def pull_state(main, base, important):
+    """Slugs recorded since the last 拉動 record (newest first), and whether the next task has to be a pull."""
+    since = []
+    for line in _git(main, "log", base, f"--after={PULL_SINCE}", "--format=%s").splitlines():
+        m = RECORD_RE.match(line)
+        if not m:
+            continue
+        if PULL_MARK in line:
+            break
+        if m.group(1) not in since:
+            since.append(m.group(1))
+    return {"since": since, "due": len(since) >= PULL_EVERY, "important": important,
+            "min_items": PULL_MIN_ITEMS if important > PULL_HIGH else 1}
 
 
 def age(ts):
@@ -393,7 +449,7 @@ def kb(n):
     return f"{n / 1000:.1f}KB"
 
 
-def collect(cwd, deployed=()):
+def collect(cwd, verified=()):
     trees = worktrees(cwd)
     # INVARIANT: the SessionStart hook is user-level (fires in every project); without task dirs,
     # return None so nothing gets written into repos that don't use this workflow.
@@ -407,6 +463,7 @@ def collect(cwd, deployed=()):
     up_set = set(_git(main, "rev-list", upstream).split()) if upstream else set()
     log = _git(main, "log", "--exclude=keep/*", "--branches", "--remotes", "--format=%H\t%s")
     commits = [tuple(line.split("\t", 1)) for line in log.splitlines() if "\t" in line]
+    prod = prod_subjects(main)
 
     copies = {}
     for t in trees:
@@ -465,6 +522,8 @@ def collect(cwd, deployed=()):
         tasks[s]["parent"] = parent
         tasks[parent]["children"].append(s)
     for t in tasks.values():
+        t["live"] = live_state(t["slug"], t["fm"].get("commit", ""), commits, prod) if t["status"] == "deploy" else None
+    for t in tasks.values():
         if t["children"]:
             fin = sum(1 for s in t["children"] if tasks[s]["status"] in ("deploy", "done")
                       or (len(tasks[s]["done"]) == 7 and all(tasks[s]["done"].values())))
@@ -475,15 +534,18 @@ def collect(cwd, deployed=()):
 
     # WHY: the owner deletes task dirs when pushing to dev, but deploys later in batches; the
     # ledger keeps each deleted task's deploy notes visible until the owner says it's deployed.
-    gone, removed = sync_ledger(main, tasks, lambda s: git_state(s, commits, base_set, up_set, base), deployed)
+    gone, removed = sync_ledger(main, tasks, lambda s: git_state(s, commits, base_set, up_set, base), verified,
+                                lambda s, feat: live_state(s, feat, commits, prod))
     acc = read_acceptance()
     last_retro = acc["last_retro"] if acc else None
+    backlog = read_backlog(main)
     return {"main": main, "base": base, "upstream": upstream, "ahead": ahead, "behind": behind,
             "trees": trees, "when": datetime.datetime.now().strftime("%m-%d %H:%M"),
             "tasks": sorted(tasks.values(), key=lambda t: -t["ts"]), "gone": gone, "removed": removed,
-            "still": [s for s in deployed if s in tasks], "backlog": read_backlog(main),
+            "still": [s for s in verified if s in tasks], "backlog": backlog,
             "acceptance": acc, "since_retro": tasks_since(main, base, last_retro),
-            "docs": doc_report(main, base, last_retro)}
+            "docs": doc_report(main, base, last_retro), "prod": prod[0],
+            "pull": pull_state(main, base, len(backlog["重要"])) if backlog else None}
 
 
 def clip(s, n):
@@ -505,7 +567,7 @@ def render_text(b, out):
         # WHY: this text is injected into every session's context; deploy-stage tasks need no
         # action from the agent, so they get one line of slugs and the details stay in the HTML.
         if key == "deploy":
-            lines.append(f"■ {label} {len(group)}：" + "、".join(t["slug"] for t in group))
+            lines.append(f"■ {label} {len(group)}：" + split_live(group, b["prod"]))
             continue
         lines.append(f"■ {label} {len(group)}")
         for t in group:
@@ -513,7 +575,7 @@ def render_text(b, out):
             git = f" · {t['git'][1]}" if t["git"] else ""
             lines.append(f"  - {t['slug']}{tree} {t['phase']}{git} · {t['age']}：{clip(t['next'], 80)}")
     if b["gone"]:
-        lines.append(f"■ {GONE_LABEL} {len(b['gone'])}：" + "、".join(g["slug"] for g in b["gone"]))
+        lines.append(f"■ {GONE_LABEL} {len(b['gone'])}：" + split_live(b["gone"], b["prod"]))
     lines += process_lines(b)
     if b["backlog"]:
         tmp_src = sum("tmp/" in it["src"] for its in b["backlog"].values() for it in its)
@@ -530,9 +592,33 @@ def render_text(b, out):
     return "\n".join(lines)
 
 
+def split_live(items, prod):
+    if prod is None:
+        return "、".join(t["slug"] for t in items) + "（沒有 prod-deployed 標記，分不出上線沒）"
+    live = [t["slug"] for t in items if t.get("live")]
+    rest = [t["slug"] for t in items if not t.get("live")]
+    return "；".join(x for x in (f"已上線待驗收 {len(live)}：" + "、".join(live) if live else "",
+                                 f"未上線 {len(rest)}：" + "、".join(rest) if rest else "") if x)
+
+
+def live_unverified(b):
+    return [t["slug"] for t in b["tasks"] if t["status"] == "deploy" and t.get("live")] + \
+        [g["slug"] for g in b["gone"] if g.get("live")]
+
+
 def process_lines(b):
     """Process items for the injected summary; each line only when there is something to act on."""
     out, acc = [], b["acceptance"]
+    live = live_unverified(b)
+    if len(live) > LIVE_WIP:
+        out.append(f"■ 先驗收：已上線待驗收 {len(live)} 個（上限 {LIVE_WIP}）→ 開新任務前先批次驗收，驗完 board.py --verified <slug…>"
+                   "（seven-phase「排序與拉動」）")
+    pull = b.get("pull")
+    if pull and pull["due"]:
+        size = f"≥{pull['min_items']} 條" if pull["min_items"] > 1 else "一簇"
+        out.append(f"■ 拉動：重要 {pull['important']} 條；最近一次拉動之後記錄了 {len(pull['since'])} 個新功能（"
+                   + "、".join(pull["since"][:4]) + f"）→ 下一個任務關一簇重要（{size}），記錄 commit 帶「拉動」"
+                   "（seven-phase「排序與拉動」）")
     if acc and acc["due"]:
         out.append(f"■ 驗收到期 {len(acc['due'])}（{ACCEPTANCE}）：" + "、".join(
             f"{p['what']}（{p['due'].strftime('%m-%d') if p['due'] else '沒寫日期'}）" for p in acc["due"]))
@@ -577,6 +663,10 @@ def headline(b):
         counts.append(f"說明檔過大 {len(b['docs']['flagged'])}")
     if b["backlog"]:
         counts.append(f"backlog 重要 {len(b['backlog']['重要'])}")
+    if len(live_unverified(b)) > LIVE_WIP:
+        counts.append(f"先驗收 {len(live_unverified(b))}")
+    if b.get("pull") and b["pull"]["due"]:
+        counts.append("該拉動")
     return "進度看板：" + (" · ".join(counts) or "沒有進行中的任務") + f" → {OUT}"
 
 
@@ -628,6 +718,8 @@ def render_card(t, tasks):
         chips.insert(0, f'<span class="chip {git_cls}">{e(t["git"][1])}</span>')
     if t["dirty"]:
         chips.append('<span class="chip warn">記錄未 commit</span>')
+    if t.get("live") is not None:
+        chips.insert(0, '<span class="chip ok">已上線待驗收</span>' if t["live"] else '<span class="chip">未上線</span>')
     if t.get("parent"):
         chips.append(f'<span class="chip">↳ {e(t["parent"])}</span>')
     kids = ""
@@ -647,6 +739,8 @@ def render_gone(g):
     e = html.escape
     label = next((s[1] for s in STATUSES if s[0] == g["status"]), g["status"])
     chips = [f'<span class="chip">刪前：{e(label)}</span>', f'<span class="chip">{e(g["age"])}最後看到</span>']
+    if g.get("live") is not None:
+        chips.insert(0, '<span class="chip ok">已上線待驗收</span>' if g["live"] else '<span class="chip">未上線</span>')
     if g["git"]:
         chips.insert(0, f'<span class="chip {"ok" if g["git"][0] == "pushed" else "warn"}">{e(g["git"][1])}</span>')
     if g["parent"]:
@@ -676,7 +770,7 @@ def render_html(b):
                     f'<p>{e(blurb)}</p>{cards}</section>')
         if key == "deploy" and b["gone"]:
             cols.append(f'<section class="col" style="--c:{GONE_COLOUR}"><h2><i></i>{GONE_LABEL} {len(b["gone"])}</h2>'
-                        f'<p>push 時刪了目錄、還沒部署；部署完跑 <code>board.py --deployed &lt;slug…|all&gt;</code> 清掉</p>'
+                        f'<p>push 時刪了目錄、還沒驗收；上線（看「已上線待驗收」）並驗完跑 <code>board.py --verified &lt;slug…|all&gt;</code> 清掉</p>'
                         + "".join(render_gone(g) for g in b["gone"]) + "</section>")
     trees = "".join(f'<span>{e(t["name"])}：{e(t["branch"])}，領先 {e(b["base"])} {e(t["ahead"] or "0")}，{t["changes"]} 個未 commit 改動</span>'
                     for t in b["trees"] if not t["main"])
@@ -739,11 +833,15 @@ def main(argv):
         if "-h" in argv or "--help" in argv:
             print((__doc__ or "").strip())
             return 0
-        unknown = [a for a in argv if a.startswith("-") and a not in ("--deployed", "--docsize")]
+        if "--deployed" in argv:
+            print("board.py: --deployed 改名為 --verified（12-02：上線後驗收完才清；上線沒由 prod-deployed 標記判斷）",
+                  file=sys.stderr)
+            return 2
+        unknown = [a for a in argv if a.startswith("-") and a not in ("--verified", "--docsize")]
         if unknown:
             print(f"board.py: unknown option {' '.join(unknown)} (see --help)", file=sys.stderr)
             return 2
-    deployed = argv[argv.index("--deployed") + 1:] if "--deployed" in argv else []
+    verified = argv[argv.index("--verified") + 1:] if "--verified" in argv else []
     if "--docsize" in argv:
         main_tree = worktrees(pathlib.Path.cwd())
         if not main_tree:
@@ -757,7 +855,7 @@ def main(argv):
         print(render_coload(coload_report(main_tree[0]["path"])))
         return 0
     try:
-        b = collect(pathlib.Path.cwd(), deployed)
+        b = collect(pathlib.Path.cwd(), verified)
         if b is None:
             if not hook:
                 print(f"board.py: no {PLANS}/ in this repo or its worktrees", file=sys.stderr)
@@ -774,14 +872,15 @@ def main(argv):
     if hook:
         context = text + "\n續接任務：owner 說「繼續 <slug>」→ 載入 seven-phase skill，讀該任務 PROGRESS「下一步」（標了 [worktree] 的在該 worktree 的 .claude/PRPs/plans/<slug>/）。"
         if b["gone"]:
-            context += f"\n{GONE_LABEL}的部署要點在 HTML 與 {LEDGER}；owner 說部署完了 → 先確認是哪幾個，再跑 board.py --deployed <slug…|all>。"
+            context += (f"\n{GONE_LABEL}的部署要點在 HTML 與 {LEDGER}；owner 說上線並驗收完了 → 先確認是哪幾個，"
+                        "再跑 board.py --verified <slug…|all>。")
         print(json.dumps({"systemMessage": headline(b),
                           "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}},
                          ensure_ascii=False))
     else:
         print(text)
         if b["removed"]:
-            print("已清掉（部署完）：" + "、".join(b["removed"]))
+            print("已清掉（驗收完）：" + "、".join(b["removed"]))
         if b["still"]:
             print("目錄還在、沒清：" + "、".join(b["still"]) + "（先刪目錄或把 status 改成 done）")
     return 0
