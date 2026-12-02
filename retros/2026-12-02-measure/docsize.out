@@ -1,0 +1,186 @@
+path                                                                                           now   vs HEAD  vs 11-10  flag
+backend-golang/internal/journey/CLAUDE.md                                                   39,995         0       +90  
+.claude/rules/worker/journey.md                                                             39,926         0    +5,809  
+.claude/rules/frontend/journey.md                                                           39,831         0    +2,001  
+backend-golang/internal/conversation/CLAUDE.md                                              36,873         0    +6,711  長太快
+.claude/rules/worker/video-director.md                                                      34,872         0      +153  
+angular-workspace/projects/frontend/src/app/features/chat-workspace/CLAUDE.md               33,093         0    +9,961  長太快
+.claude/rules/worker/reflection.md                                                          32,654         0    +2,090  
+backend-golang/internal/identityportrait/CLAUDE.md                                          31,703         0      +374  
+.claude/rules/gateway/provider-chain.md                                                     30,754         0    -7,237  
+backend-golang/internal/derivative/CLAUDE.md                                                29,148         0    -1,602  
+.claude/rules/gateway/voice-byteplus.md                                                     28,397         0   +14,282  長太快
+angular-workspace/projects/frontend/src/app/shared/media/CLAUDE.md                          27,831         0    +7,056  長太快
+ai-service/CLAUDE.md                                                                        27,548         0    +1,997  
+.claude/rules/worker/prompt-assembly-trailing.md                                            27,426         0    +8,435  長太快
+angular-workspace/projects/frontend/src/app/shared/expression-loop/CLAUDE.md                26,967         0         0  
+.claude/rules/gateway/model-slots.md                                                        25,562         0    +8,551  長太快
+angular-workspace/projects/frontend/src/app/features/templates/expression-pack/CLAUDE.md    25,165         0    +2,596  
+angular-workspace/projects/frontend/src/app/features/derivative-create/CLAUDE.md            24,996         0       +12  
+.claude/rules/worker/journey-choice-grammar.md                                              24,560         0    +1,130  
+.claude/rules/frontend/journey-scene.md                                                     23,130         0   +10,125  長太快
+.claude/rules/gateway/character-portrait.md                                                 22,974         0      +313  
+.claude/rules/frontend/css.md                                                               22,334         0    +4,335  長太快
+backend-golang/internal/cocreation/CLAUDE.md                                                22,061         0    +7,806  長太快
+.claude/rules/worker/chat-image.md                                                          21,933         0      +952  
+backend-golang/internal/voice/CLAUDE.md                                                     21,203         0    +5,810  長太快
+.claude/rules/gateway/portrait-age-check.md                                                 20,631         0      +116  
+backend-golang/internal/credit/CLAUDE.md                                                    20,229         0    +1,187  
+backend-golang/internal/expression/CLAUDE.md                                                20,152         0    +3,614  長太快
+.claude/rules/gateway/provider-chain-budget.md                                              20,079         0        新檔  
+.claude/rules/frontend/explore.md                                                           20,036         0    +1,079  
+backend-golang/internal/aiclient/CLAUDE.md                                                  19,932         0    -6,867  
+.claude/rules/frontend/a11y.md                                                              19,723         0    +5,798  長太快
+.claude/rules/worker/chat-video.md                                                          19,675         0    +3,426  長太快
+angular-workspace/projects/frontend/src/app/features/character-wizard/CLAUDE.md             19,549         0    +6,092  長太快
+.claude/rules/worker/prompt-assembly.md                                                     18,634         0    +6,054  長太快
+.claude/rules/gateway/derivative-chat-publish.md                                            18,409         0      +411  
+.claude/rules/frontend/character-portrait-pair.md                                           18,341         0    +2,909  
+backend-golang/CLAUDE.md                                                                    18,236         0    +3,150  長太快
+angular-workspace/CLAUDE.md                                                                 18,051         0    +6,023  長太快
+.claude/rules/frontend/identity-portrait.md                                                 17,934         0       +34  
+.claude/rules/worker/memory-gates.md                                                        17,561         0    +4,114  長太快
+.claude/rules/worker/prompt-assembly-fuses.md                                               17,302         0    +5,856  長太快
+.claude/rules/worker/inner-thought.md                                                       17,175         0        新檔  
+.claude/rules/worker/journey-knot.md                                                        16,917         0        新檔  
+.claude/rules/gateway/derivative-assist.md                                                  16,848         0      +259  
+.claude/rules/worker/journey-invite.md                                                      16,758         0    +7,150  長太快
+.claude/rules/worker/derivative.md                                                          16,207         0         0  
+.claude/rules/gateway/identity-portrait-api.md                                              16,163         0         0  
+backend-golang/internal/worker/CLAUDE.md                                                    16,089         0    +4,026  長太快
+.claude/rules/frontend/dom-testing.md                                                       15,993         0    +3,415  長太快
+.claude/rules/frontend/a11y-focus-handoff.md                                                15,943         0        新檔  
+.claude/rules/frontend/derivative-create-video-tab.md                                       15,137         0      +291  
+.claude/rules/gateway/derivative-video.md                                                   14,966         0         0  
+.claude/rules/frontend/community-gallery.md                                                 14,908         0      +965  
+.claude/rules/worker/prompt-assembly-blocks.md                                              14,855         0      +724  
+db/CLAUDE.md                                                                                14,853         0         0  
+backend-golang/internal/companion/CLAUDE.md                                                 14,798         0         0  
+.claude/rules/worker/prompt-assembly-memory.md                                              14,714         0    +3,641  長太快
+angular-workspace/projects/frontend/src/app/features/chat-workspace/voice-call/CLAUDE.md    14,682         0         0  
+.claude/rules/frontend/age-gate.md                                                          14,595         0    -3,239  
+.claude/rules/worker/voice-stream.md                                                        13,995         0    +4,042  長太快
+.claude/rules/frontend/journey-door.md                                                      13,920         0        新檔  
+.claude/rules/worker/journey-recall.md                                                      13,542         0    +1,663  
+.claude/rules/gateway/character-explore-home.md                                             13,378         0        新檔  
+.claude/rules/gateway/derivative-borrow.md                                                  12,827         0       +71  
+.claude/rules/worker/avatar-video.md                                                        12,323         0        新檔  
+.claude/rules/worker/maintenance-stale.md                                                   12,136         0        新檔  
+.claude/rules/frontend/relationship-memory-panel.md                                         11,724         0    +2,910  長太快
+CLAUDE.md                                                                                   11,682         0      -751  
+.claude/rules/gateway/character-w3-video-prompt.md                                          11,675         0        新檔  
+.claude/rules/frontend/derivative-create-grid-viewer.md                                     11,514         0      -708  
+.claude/rules/worker/model-alert.md                                                         11,427         0    +4,643  長太快
+.claude/rules/worker/kept-lines.md                                                          10,902         0        新檔  
+backend-golang/internal/characterday/CLAUDE.md                                              10,893         0    +2,155  長太快
+.claude/rules/frontend/derivative-create-testing.md                                         10,670         0         0  
+.claude/rules/frontend/adult-gender-settings.md                                             10,605         0    +1,257  
+.claude/rules/gateway/journey-knot.md                                                        9,926         0        新檔  
+.claude/rules/worker/memory-invalidation.md                                                  9,468         0    +2,003  長太快
+.claude/rules/gateway/derivative-gallery-list.md                                             9,087         0      +410  
+.claude/rules/gateway/growth-news.md                                                         9,045         0        新檔  
+.claude/rules/worker/voice-speech-provision.md                                               8,844         0        新檔  
+.claude/rules/worker/maintenance-purge.md                                                    8,539         0        新檔  
+.claude/rules/frontend/derivative-assist.md                                                  7,922         0         0  
+backend-golang/internal/character/CLAUDE.md                                                  7,828         0   -27,422  
+.claude/rules/gateway/langfuse-ingestion.md                                                  7,798         0        新檔  
+.claude/rules/frontend/chat-image-publish.md                                                 7,638         0         0  
+.claude/rules/frontend/growth-news.md                                                        7,496         0        新檔  
+.claude/rules/gateway/journey-door.md                                                        7,361         0        新檔  
+.claude/rules/gateway/derivative-second-ref.md                                               7,344         0         0  
+.claude/rules/frontend/derivative-create-actions.md                                          7,263         0       -15  
+.claude/rules/gateway/memory-receipts.md                                                     7,263         0        新檔  
+.claude/rules/frontend/templates.md                                                          7,249         0        新檔  
+.claude/rules/gateway/derivative-image-chain.md                                              7,244         0        +7  
+.claude/rules/worker/reaction-delivery.md                                                    7,081         0      +277  
+.claude/rules/frontend/chat-room-scroll.md                                                   6,955         0    +1,083  
+.claude/rules/worker/image-job-hooks.md                                                      6,927         0    +1,248  
+.claude/rules/frontend/journey-timeline.md                                                   6,879         0      +953  
+.claude/rules/frontend/admin.md                                                              6,792         0    +4,559  長太快
+.claude/rules/frontend/auth-pages.md                                                         6,786         0        新檔  
+.claude/rules/gateway/carrothub-video.md                                                     6,679         0        新檔  
+.claude/rules/gateway/payment.md                                                             6,533         0         0  
+.claude/rules/worker/maintenance-chat-video-recheck.md                                       6,381         0        新檔  
+.claude/rules/gateway/migrations-sqlc.md                                                     6,276         0      +879  
+.claude/rules/gateway/voice-ws.md                                                            6,216         0      +171  
+.claude/rules/worker/proactive-recall.md                                                     5,596         0       +92  
+backend-golang/internal/community/CLAUDE.md                                                  5,543         0         0  
+.claude/rules/gateway/prompt-sanitizers.md                                                   5,515         0    +1,178  
+.claude/rules/frontend/derivative-create-animate-deeplink.md                                 5,396         0        +3  
+.claude/rules/gateway/kill-switch-exceptions.md                                              5,336         0    +2,133  長太快
+.claude/rules/frontend/derivative-create-second-ref.md                                       5,321         0       +88  
+.claude/rules/gateway/character-derivative-image-prompt.md                                   5,218         0        新檔  
+.claude/rules/gateway/user-identity.md                                                       4,993         0         0  
+.claude/rules/frontend/inner-thought.md                                                      4,885         0        新檔  
+.claude/rules/worker/maintenance.md                                                          4,834         0   -32,991  
+.claude/rules/frontend/journey-invite.md                                                     4,815         0      +346  
+.claude/rules/frontend/identity-cards.md                                                     4,776         0         0  
+.claude/rules/worker/maintenance-home-heat.md                                                4,681         0        新檔  
+.claude/rules/frontend/chat-resend.md                                                        4,669         0        新檔  
+.claude/rules/frontend/derivative-create-delete.md                                           4,657         0         0  
+.claude/rules/frontend/parity-guards.md                                                      4,537         0    +1,823  
+.claude/rules/frontend/chat-photo-cameo.md                                                   4,221         0         0  
+.claude/rules/frontend/derivative-create-video-options.md                                    4,177         0         0  
+.claude/rules/gateway/chat-resend.md                                                         4,174         0        新檔  
+.claude/rules/frontend/age-gate-workshop.md                                                  3,919         0       -67  
+.claude/rules/worker/suggestions.md                                                          3,852         0      +306  
+.claude/rules/frontend/e2e.md                                                                3,780         0         0  
+.claude/rules/frontend/memory-receipts.md                                                    3,720         0        新檔  
+.claude/rules/gateway/grok-upgrade.md                                                        3,684         0        新檔  
+.claude/rules/gateway/generation-endpoint.md                                                 3,527         0      +783  
+.claude/rules/gateway/derivative-admin-review.md                                             3,379         0         0  
+.claude/rules/gateway/character-create.md                                                    3,353         0    +1,544  
+.claude/rules/frontend/proactive-topics.md                                                   3,310         0         0  
+.claude/rules/frontend/derivative-create-waiting-cover.md                                    3,202         0         0  
+.claude/rules/gateway/go-toolchain.md                                                        3,194         0      +390  
+.claude/rules/frontend/chat-video-confirm.md                                                 3,171         0         0  
+.claude/rules/frontend/nickname-receipt.md                                                   3,141         0         0  
+.claude/rules/worker/maintenance-arc-threads.md                                              3,084         0        新檔  
+.claude/rules/frontend/age-gate-summary.md                                                   3,073         0       +20  
+.claude/rules/worker/maintenance-reclaim-voices.md                                           2,976         0        新檔  
+.claude/rules/frontend/listen-first.md                                                       2,966         0         0  
+.claude/rules/frontend/derivative-create-layout.md                                           2,885         0         0  
+.claude/rules/frontend/bundle-budget.md                                                      2,869         0         0  
+.claude/rules/skill-triggers.md                                                              2,767         0      +453  
+backend-golang/internal/voiceinput/CLAUDE.md                                                 2,724         0         0  
+.claude/rules/worker/hand-chained-directors.md                                               2,424         0         0  
+.claude/rules/frontend/pending-order.md                                                      2,404         0         0  
+.claude/rules/frontend/service-worker-update.md                                              2,313         0         0  
+.claude/rules/frontend/api-errors.md                                                         2,247         0         0  
+.claude/rules/frontend/angular-upgrade.md                                                    1,995         0         0  
+.claude/rules/frontend/journey-host-summary.md                                               1,948         0      +408  
+.claude/rules/gateway/message-rest.md                                                        1,807         0      +638  
+.claude/rules/golang/architecture.md                                                         1,701         0    -2,762  
+.claude/rules/gateway/admin-group.md                                                         1,651         0      +232  
+.claude/rules/frontend/site-settings-live.md                                                 1,426         0         0  
+.claude/rules/frontend/css-templates.md                                                      1,415         0        新檔  
+.claude/rules/common/challenge-thinking.md                                                   1,325         0         0  
+.claude/rules/gateway/router-lifecycle.md                                                    1,319         0         0  
+.claude/rules/gateway/openapi-contract.md                                                    1,061         0         0  
+.claude/rules/evidence-and-root-cause.md                                                     1,040         0         0  
+.claude/rules/gateway/conversation-state-locks.md                                              991         0         0  
+.claude/rules/frontend/video-element.md                                                        964         0         0  
+.claude/rules/frontend/sandbox-sse.md                                                          921         0         0  
+.claude/rules/gateway/go-integration-test.md                                                   903         0         0  
+.claude/rules/worker/river-schema.md                                                           788         0         0  
+.claude/rules/python/fastapi.md                                                                455         0         0  
+total 165 份 1,924,062 bytes，上次檢討（11-10）1,522,976；過大＝>40,000（CLAUDE.md 12,000、backend-golang/CLAUDE.md 20,000、angular-workspace/CLAUDE.md 20,000），長太快＝比上次檢討 +20% 且 +2,000 bytes 以上
+
+一起載入：讀一個檔會掛上的子目錄 CLAUDE.md＋`paths:` 規則（bytes；frontmatter 與 HTML 註解不計，不含常駐的根檔與沒有 paths 的規則）
+超過 100,000 的有 323 檔／36 組；最重 8 組：
+  160,700     5 檔  backend-golang/internal/worker/prompt_assembler_journey_recall_agent_test.go
+                 worker/journey.md 39,650、worker/prompt-assembly-trailing.md 26,710、worker/prompt-assembly-fuses.md 16,806、worker/prompt-assembly.md 16,625…另 6 份
+  143,204     1 檔  backend-golang/internal/worker/prompt_assembler.go
+                 worker/prompt-assembly-trailing.md 26,710、worker/memory-gates.md 16,837、worker/prompt-assembly-fuses.md 16,806、worker/prompt-assembly.md 16,625…另 7 份
+  141,118     2 檔  backend-golang/internal/worker/journey_recall_owner_query_integration_test.go
+                 worker/journey.md 39,650、worker/prompt-assembly-trailing.md 26,710、worker/prompt-assembly.md 16,625、worker/journey-knot.md 16,308…另 5 份
+  140,318    20 檔  backend-golang/internal/worker/journey_recall.go
+                 worker/journey.md 39,650、worker/prompt-assembly-trailing.md 26,710、worker/prompt-assembly.md 16,625、worker/journey-knot.md 16,308…另 4 份
+  139,583     1 檔  backend-golang/internal/worker/generate_text.go
+                 worker/prompt-assembly-trailing.md 26,710、worker/memory-gates.md 16,837、worker/prompt-assembly-fuses.md 16,806、worker/prompt-assembly.md 16,625…另 6 份
+  136,787    10 檔  angular-workspace/projects/frontend/src/app/features/chat-workspace/journey/journey.feature.bracket.spec.ts
+                 frontend/journey.md 39,731、chat-workspace/CLAUDE.md 33,093、frontend/journey-scene.md 21,892、frontend/dom-testing.md 15,856…另 4 份
+  134,434     1 檔  angular-workspace/projects/frontend/src/app/features/chat-workspace/journey/journey.feature.ts
+                 frontend/journey.md 39,731、chat-workspace/CLAUDE.md 33,093、frontend/journey-scene.md 21,892、angular-workspace/CLAUDE.md 13,819…另 4 份
+  132,617     4 檔  angular-workspace/projects/frontend/src/app/features/chat-workspace/journey/journey-drafts.css
+                 frontend/journey.md 39,731、chat-workspace/CLAUDE.md 33,093、frontend/css.md 22,249、frontend/journey-scene.md 21,892…另 2 份

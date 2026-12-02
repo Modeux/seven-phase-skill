@@ -1,0 +1,81 @@
+last 21 days
+group                                        runs   msgs       $  ctx med    p90 call/msg 1-call% batch% dupRd mStall     h tStall     h  cold$ owner$ tool$ stall$ other$  5m%
+tdd-guide                                     313  21999    1967     224k   378k     1.39     77%     1%    21      3   3.3      1   0.3     62     30     2      1     29 100%
+main                                          543  40796    1575     227k   414k     1.41     65%     0%    18      5   4.8     82  62.2     57     13     0      0     44   0%
+ui-lane-reviewer                               70  11058     830     207k   371k     1.24     82%     0%    37      4   6.1      1   0.3     41     39     0      2      0 100%
+lane-reviewer [wf]                            123   8208     776     232k   352k     1.17     87%     1%     1      6   5.1      5   2.6     18      0     1     10      6 100%
+doc-slice                                     192   7127     635     167k   298k     1.52     75%     0%     1      0   0.0      0   0.0     22     13     0      0      9 100%
+pr-test-analyzer [wf]                          58   6293     558     262k   406k     1.11     91%     1%    19      1   1.1      2   1.7      7      0     4      2      1 100%
+converge-verifier [wf]                         80   5061     488     215k   334k     1.30     80%     1%     1      0   0.0      1   0.2      8      0     1      0      6 100%
+code-explorer                                 127   3799     346     181k   271k     2.26     26%    10%     0      0   0.0      0   0.0     15      0     0      0     15 100%
+lane-reviewer                                  44   2948     315     253k   381k     1.21     85%     1%     0      0   0.0      0   0.0      2      0     0      0      2 100%
+blind-judge                                   541   2032     251      31k    69k     1.23     80%    10%     1      0   0.0      0   0.0      0      0     0      0      0 100%
+ui-lane-reviewer [wf]                          29   3273     228     180k   297k     1.27     80%     1%    14      2   0.9      6   4.3      5      0     2      2      0 100%
+comment-analyzer [wf]                          66   2202     214     198k   310k     1.62     54%    32%     0      0   0.0      0   0.0      5      0     0      0      5 100%
+security-reviewer [wf]                         39   2193     173     177k   288k     1.14     90%     1%     0      1   0.6      1   0.6      5      0     0      2      3 100%
+quick-task                                     50   1856     167     140k   284k     1.37     75%     0%     1      1   2.1      0   0.0     32     27     0      0      4 100%
+converge-verifier                              24   1609     152     217k   321k     1.28     83%     0%     0      0   0.0      0   0.0      1      0     0      0      1 100%
+silent-failure-hunter [wf]                     54   2161     148     130k   234k     1.13     90%     1%     0      1   0.6      1   0.6      4      0     0      1      3 100%
+go-reviewer [wf]                               42   1818     129     140k   255k     1.11     91%     1%     0      2   1.5      2   0.9      7      0     2      3      2 100%
+database-reviewer [wf]                         21   1420     122     196k   314k     1.17     87%     0%     3      2   1.5      2   0.9      3      0     1      2      0 100%
+a11y-architect [wf]                            32    990     111     173k   264k     1.75     45%    25%     0      1   0.6      1   0.6      3      0     0      2      1 100%
+typescript-reviewer [wf]                       36   1289      81     105k   186k     1.11     91%     1%     0      1   0.9      1   0.3      2      0     0      2      0 100%
+general-purpose                                11    722      77     236k   421k     1.39     78%     2%     1      0   0.0      0   0.0      7      1     0      0      5 100%
+code-architect                                 31    531      66     120k   262k     1.57     67%     0%     0      0   0.0      0   0.0      3      0     0      0      3 100%
+? [wf]                                          6    463      36     247k   338k     1.11     92%     3%     0      0   0.0      0   0.0      0      0     0      0      0 100%
+planner                                         2    104      17     319k   476k     1.88     45%    22%     0      0   0.0      0   0.0      2      0     0      0      2 100%
+Explore                                         2    171      13     261k   337k     1.11     91%     0%     0      0   0.0      0   0.0      0      0     0      0      0 100%
+pr-test-analyzer                                3    132      10     121k   161k     1.14     81%     0%     0      0   0.0      0   0.0      1      1     0      0      0 100%
+security-reviewer                               3    154       8     112k   155k     1.13     88%     0%     0      0   0.0      0   0.0      0      0     0      0      0 100%
+database-reviewer                               1     48       5     175k   239k     1.06     96%     0%     0      0   0.0      0   0.0      0      0     0      0      0 100%
+go-reviewer                                     2     61       3      99k   143k     1.07     95%     0%     0      0   0.0      0   0.0      0      0     0      0      0 100%
+python-reviewer [wf]                            2     49       3      80k   122k     1.27     80%     0%     0      0   0.0      0   0.0      0      0     0      0      0 100%
+silent-failure-hunter                           2     64       3      75k    98k     1.05     95%     0%     0      0   0.0      0   0.0      0      0     0      0      0 100%
+comment-analyzer                                1     18       2     156k   187k     1.67     50%    28%     0      0   0.0      0   0.0      0      0     0      0      0 100%
+web-fetch                                      16     49       0      26k    57k     1.47     27%     0%     0      0   0.0      0   0.0      0      0     0      0      0 100%
+total $9509; unpriced msgs 23375
+
+main $ by context bucket: 200-400k $771 (49%)  100-200k $455 (29%)  >=400k $188 (12%)  <100k $162 (10%)
+main owner waits (prompt after assistant): n=3093 median 2.0 min  ≥1h: 43  hours in ≥1h waits: 353
+
+longest model-side stalls (tool_result → next message):
+     2.3 h  ui-lane-reviewer 4f1831c6 包 3 走一趟
+     2.2 h  tdd-guide d8ce1a76 W2 fix slice: recall side
+     2.1 h  quick-task d7060716 V1 real-flow dry run
+     2.0 h  ui-lane-reviewer 624c4373 Walk-through W1–W9 real browser
+     1.6 h  main d8ce1a76
+     1.2 h  lane-reviewer [wf] acdcc62b lane-timing
+     1.2 h  lane-reviewer [wf] a7d45385 lane-spec
+     1.1 h  pr-test-analyzer [wf] a7d45385 lane-test
+     1.1 h  main 36fee515
+     1.0 h  ui-lane-reviewer 8331dbdd Phase 5 walk-through r1
+     0.9 h  tdd-guide 4f1831c6 修片 FX-F 焦點交接
+     0.9 h  typescript-reviewer [wf] a7d45385 lane-ts
+
+longest tool-side stalls (tool_use → tool_result):
+    19.9 h  AskUserQuestion              main 954ec8b9
+     8.8 h  AskUserQuestion              main d57e0948
+     2.0 h  AskUserQuestion              main f799f942
+     1.9 h  AskUserQuestion              main 488284f0
+     1.6 h  AskUserQuestion              main 782dacde
+     1.5 h  AskUserQuestion              main b840494b
+     1.2 h  AskUserQuestion              main 0385572a
+     1.2 h  AskUserQuestion              main e33dae19
+     1.1 h  Bash                         pr-test-analyzer [wf] acdcc62b lane-test
+     0.9 h  AskUserQuestion              main 518177d1
+     0.8 h  Read                         ui-lane-reviewer [wf] acdcc62b lane-ui
+     0.8 h  Read                         ui-lane-reviewer [wf] acdcc62b lane-ui
+
+biggest cold rewrites:
+  $ 3.20  owner wait≥ttl   ctx  424k  main 624c4373
+  $ 3.03  other            ctx  406k  main 0fc64724
+  $ 2.82  owner wait≥ttl   ctx  383k  main 9ea27dfd
+  $ 2.80  owner wait≥ttl   ctx  566k  tdd-guide 354c59f2 S6 讀取側與組裝根接線
+  $ 2.51  owner wait≥ttl   ctx  502k  ui-lane-reviewer 6f26fa3e Walk scene voice speaker
+  $ 2.44  owner wait≥ttl   ctx  494k  tdd-guide 4f1831c6 3-F 心裡話前端片
+  $ 2.40  owner wait≥ttl   ctx  480k  ui-lane-reviewer 2cefb69f Walk-through entry revamp
+  $ 2.38  owner wait≥ttl   ctx  326k  main 9ea27dfd
+  $ 2.35  owner wait≥ttl   ctx  470k  ui-lane-reviewer 6f26fa3e Walk scene voice speaker
+  $ 2.34  owner wait≥ttl   ctx  318k  main 4b08120e
+  $ 2.34  owner wait≥ttl   ctx  467k  doc-slice da377be5 Fill rules cross-reference
+  $ 2.31  owner wait≥ttl   ctx  461k  ui-lane-reviewer 6f26fa3e Walk scene voice speaker

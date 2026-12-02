@@ -1,0 +1,6 @@
+Counter({'first': 974, 'other-option': 60, 'multi': 18, 'free-text': 14, 'no-answer': 1}) 1067
+other {'first': 806, 'multi': 17, 'other-option': 44, 'free-text': 12, 'no-answer': 1} 880
+commit {'first': 21} 21
+model {'other-option': 10, 'first': 44} 54
+prod {'other-option': 3, 'first': 64, 'free-text': 1} 68
+flow {'first': 39, 'other-option': 3, 'free-text': 1, 'multi': 1} 44

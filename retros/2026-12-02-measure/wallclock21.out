@@ -1,0 +1,103 @@
+last 21 days; minutes
+agentType                         n  median    p90    max     sum   away  tool%
+tdd-guide                       312    18.7   35.8  120.4    6545    584    49%
+ui-lane-reviewer                 70    26.9   70.2  751.0    3007   1409    12%
+lane-reviewer(wf)               123    15.3   19.9  118.7    2354    313    29%
+doc-slice                       189     6.7   13.3   31.6    1481     99    21%
+pr-test-analyzer(wf)             58    20.7   36.0  151.2    1444     76    29%
+converge-verifier(wf)            80    18.1   22.5   29.2    1411     10    15%
+quick-task                       49     9.2   46.6  183.9     939    214    12%
+blind-judge                     541     1.4    3.2    5.0     864      6     2%
+ui-lane-reviewer(wf)             29    21.9   30.4  134.2     804     58    63%
+lane-reviewer                    44    17.7   22.4   24.8     779      3     3%
+security-reviewer(wf)            39    11.1   17.3  114.8     590     35    32%
+code-explorer                   127     4.5    6.4    9.4     587      7     4%
+go-reviewer(wf)                  42     8.3   16.5  115.6     557     91    48%
+comment-analyzer(wf)             66     7.1    9.4   51.1     530      0    30%
+database-reviewer(wf)            21    16.0   23.1  118.8     521     91    46%
+silent-failure-hunter(wf)        54     7.2    9.9  114.7     489     35    27%
+a11y-architect(wf)               32    11.4   16.3  114.7     456     38    33%
+converge-verifier                24    17.8   24.9   28.0     424      0    13%
+typescript-reviewer(wf)          36     6.8    9.5   98.1     313     52    33%
+code-architect                   31     5.9    9.0   30.6     225      3     2%
+general-purpose                  11    13.9   39.6   42.4     216      2    18%
+?(wf)                             6    12.0   27.1   27.1      76      0     5%
+pr-test-analyzer                  3    17.5   25.0   25.0      50      0     2%
+planner                           2    31.5   31.5   31.5      45      0     1%
+security-reviewer                 3     7.2   10.7   10.7      25      0     7%
+Explore                           2    13.0   13.0   13.0      20      0     6%
+database-reviewer                 1    16.0   16.0   16.0      16      0     1%
+go-reviewer                       2     6.2    6.2    6.2      11      0    21%
+python-reviewer(wf)               2     5.8    5.8    5.8      11      0     5%
+silent-failure-hunter             2     5.1    5.1    5.1       9      0     9%
+web-fetch                        16     0.4    1.1    1.3       9      0    41%
+comment-analyzer                  1     4.8    4.8    4.8       5      0     1%
+
+== ui-lane-reviewer: tool time share of wall (3007 min total)
+  bash:other                         127.5 min    4.2%
+  Edit                                84.1 min    2.8%
+  bash:sleep/wait                     54.2 min    1.8%
+  Read                                32.0 min    1.1%
+  Write                               27.2 min    0.9%
+  bash:docker/just                    15.7 min    0.5%
+  browser:run_code_unsafe              6.8 min    0.2%
+  bash:curl                            3.9 min    0.1%
+  bash:playwright                      3.3 min    0.1%
+  bash:git                             2.5 min    0.1%
+  bash:ng-serve/build                  0.4 min    0.0%
+  SubagentHandback                     0.3 min    0.0%
+  browser:close                        0.1 min    0.0%
+  browser:wait_for                     0.0 min    0.0%
+  longest runs:
+    751.0 min  away=   52  turns=424  tool= 11%  4b08120e Post-fix walk-through W7
+    103.5 min  away=    0  turns=529  tool=  7%  99759c47 Walk-through expression loop quote
+    101.6 min  away=    0  turns=619  tool= 44%  5b395c30 feed-reply-box real-browser walk
+     82.0 min  away=    0  turns=269  tool=  2%  d8ce1a76 Post-fix browser walk-through
+     80.7 min  away=    0  turns=513  tool=  9%  6f26fa3e Walk scene voice speaker
+     71.0 min  away=    0  turns=580  tool=  9%  2cefb69f Walk-through entry revamp
+
+== converge-verifier: tool time share of wall (424 min total)
+  Edit                                25.1 min    5.9%
+  bash:other                          20.3 min    4.8%
+  Write                                4.3 min    1.0%
+  bash:ng-serve/build                  3.1 min    0.7%
+  bash:git                             1.0 min    0.2%
+  bash:ng-test                         1.0 min    0.2%
+  Read                                 0.9 min    0.2%
+  bash:go-test                         0.8 min    0.2%
+  WebFetch                             0.2 min    0.0%
+  bash:sleep/wait                      0.2 min    0.0%
+  SubagentHandback                     0.1 min    0.0%
+  browser:run_code_unsafe              0.1 min    0.0%
+  bash:docker/just                     0.1 min    0.0%
+  browser:navigate                     0.0 min    0.0%
+  longest runs:
+     28.0 min  away=    0  turns=270  tool= 14%  8f1c0137 life-thread 收斂驗證 12 條
+     25.6 min  away=    0  turns=145  tool= 74%  7175d68b 收斂驗證 VA 閘規則
+     24.9 min  away=    0  turns=180  tool= 28%  85d85ded life-thread 收斂驗證
+     23.4 min  away=    0  turns=177  tool= 12%  6de5fffb 收斂驗證 V1 voice-settings-unify
+     22.1 min  away=    0  turns=160  tool= 19%  cc3632c1 V1 converge verification
+     21.6 min  away=    0  turns= 93  tool=  6%  4695510e 收斂驗證 voice-preset-timeout 9 條
+
+== converge-verifier(wf): tool time share of wall (1411 min total)
+  bash:other                         145.9 min   10.3%
+  Edit                                20.5 min    1.5%
+  Write                               15.3 min    1.1%
+  bash:docker/just                     7.7 min    0.5%
+  bash:git                             4.0 min    0.3%
+  Read                                 2.7 min    0.2%
+  bash:sleep/wait                      2.5 min    0.2%
+  bash:go-test                         2.2 min    0.2%
+  browser:run_code_unsafe              1.5 min    0.1%
+  WebFetch                             1.1 min    0.1%
+  bash:playwright                      0.5 min    0.0%
+  bash:ng-test                         0.4 min    0.0%
+  StructuredOutput                     0.1 min    0.0%
+  bash:curl                            0.1 min    0.0%
+  longest runs:
+     29.2 min  away=    0  turns=202  tool= 16%  workflow verify-V1
+     28.7 min  away=    3  turns= 96  tool= 81%  workflow verify-V3
+     27.7 min  away=    0  turns=207  tool= 23%  workflow verify-V2
+     27.1 min  away=    0  turns=220  tool= 36%  workflow verify-V-visual
+     26.6 min  away=    0  turns=127  tool= 27%  workflow verify-vC
+     25.5 min  away=    0  turns=107  tool= 25%  workflow verify-v3

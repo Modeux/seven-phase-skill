@@ -1,0 +1,43 @@
+slug                                           main $    sub $    total  share agents
+affinity-denumeric                                  3      798      801   8.4%    113
+journey-intimate                                    1      596      597   6.3%     99
+journey-threshold                                   1      420      421   4.4%     76
+avatar-video-carrothub                             90      303      393   4.1%     56
+memory-saved-hint                                  89      288      376   4.0%     49
+journey-second-door                                 1      341      342   3.6%     51
+bond-entry                                         76      218      294   3.1%     32
+arc-stage-pacing                                   85      191      276   2.9%     36
+points-wall-resend                                 76      198      273   2.9%     35
+qwen38-max-retire                                  89      182      271   2.8%     38
+voice-tts3                                         75      191      266   2.8%     39
+life-thread                                         4      257      261   2.8%    216
+voice-byteplus-preset                               5      248      253   2.7%     47
+template-heavy-users                               71      171      243   2.6%     31
+chat-video-compressed                              70      170      239   2.5%     31
+expression-loop-recipe                              0      229      229   2.4%     41
+unusable-reply-failover                            54      170      224   2.4%     33
+vibe-entry-revamp                                   0      197      197   2.1%     36
+qwen4-max-chat-rollout                              1      195      197   2.1%     34
+day-line-strip                                     57      128      185   1.9%     24
+soul-forge-form-ux                                  0      177      178   1.9%     25
+chat-image-webp                                    64      107      170   1.8%     22
+summary-fix                                        73       89      162   1.7%     24
+feed-reply-box                                     61       93      154   1.6%     16
+journey-scene-voice                                 0      152      153   1.6%     24
+inner-thought-model                                 0      142      142   1.5%     43
+character-preview-seedream                         24       95      120   1.3%     26
+memory-replay-fix                                   1      113      113   1.2%    106
+voice-preset-timeout                               45       68      113   1.2%     15
+(none)                                             81       19      100   1.1%     16
+pm-acceptance                                       5       95      100   1.1%     26
+voice-official-quota                                0      100      100   1.1%     30
+intimacy-notes-chat                                36       60       96   1.0%     24
+voice-settings-unify                                0       93       93   1.0%     19
+journey-invite-gate                                 0       81       81   0.9%     20
+character-wizard-p1                                25       54       79   0.8%     15
+email-signup-notice                                30       44       74   0.8%     16
+journey-note-voice                                  0       72       72   0.8%     17
+pm-bug-1125                                        22       43       65   0.7%     11
+guest-auth-wrong-door                              25       37       63   0.7%     13
+total $9508 over 21 days (42 project dirs)
+data quality: unpriced 23321  no_usage 0  no_message_id 0  bad_json 0  no_timestamp 0

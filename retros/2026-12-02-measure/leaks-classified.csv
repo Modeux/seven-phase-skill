@@ -1,0 +1,140 @@
+task,id,stage_should_catch,gap_type,rule_existed_not_applied,rule_cited,remedy_kind,origin
+arc-stage-pacing,R1,S4-test-matrix,test-env-blind,yes,"BACKLOG.md (prior occurrences: cameo nudge, search-term loss)",skill-text,diff-under-review
+arc-stage-pacing,L9,S4-test-matrix,async-window-missing,yes,adult-gender-settings.md; identity-portrait.md,code-fix-only,diff-under-review
+arc-stage-pacing,R4,S4-test-matrix,async-window-missing,yes,backend-golang/internal/worker/CLAUDE.md §Tx 邊界與終局化,code-fix-only,diff-under-review
+arc-stage-pacing,R10,S4-test-matrix,positive-only-tests,yes,conversation/CLAUDE.md §房間閘,backlog-only,unclear
+arc-stage-pacing,L27,S4-test-matrix,matrix-cell-missing,yes,conversation/CLAUDE.md §相鄰陷阱,code-fix-only,diff-under-review
+arc-stage-pacing,R11,S4-test-matrix,async-window-missing,yes,".claude/rules/gateway/migrations-sqlc.md (FOR KEY SHARE recipe applied, recipe wrong); conversation/CLAUDE.md (lock-cycle note)",claude-md-text,diff-under-review
+bond-diary-row-removal,R2,lean-gate,test-env-blind,no,,other,pre-existing
+bond-entry,R1,S4-test-matrix,async-window-missing,yes,features/chat-workspace/CLAUDE.md §conversation guard,mechanical-gate,diff-under-review
+bond-entry,R13,S4-test-matrix,matrix-cell-missing,yes,BACKLOG.md; BACKLOG-archive.md (4 prior),mechanical-gate,diff-under-review
+bond-entry,R11,S4-test-matrix,matrix-cell-missing,no,a11y-focus-handoff.md,mechanical-gate,diff-under-review
+character-preview-seedream,R1,S4-plan,enumeration-incomplete,no,,skill-text,diff-under-review
+character-preview-seedream,R7,S4-test-matrix,enumeration-incomplete,yes,BACKLOG-archive.md; identityportrait/CLAUDE.md §已知殘留(b); prior-fix (Nudge),mechanical-gate,diff-under-review
+character-preview-seedream,R14,S1-research,enumeration-incomplete,yes,"BACKLOG.md (:112, :113)",mechanical-gate,diff-under-review
+character-preview-seedream,R4,unclear,vendor-behavior,no,,other,diff-under-review
+character-preview-seedream,L16,outside-process,async-window-missing,yes,backend-golang/CLAUDE.md §DB Conventions,other,pre-existing
+character-wizard-p1,R1,lean-gate,rule-doc-drift,yes,seven-phase/phases/5-implement.md; seven-phase/phases/lean.md §2,skill-text,diff-under-review
+chat-image-webp,R4,S4-test-matrix,matrix-cell-missing,yes,"shared/media/CLAUDE.md §哪些面開階梯 (:55, :56, :66)",other,diff-under-review
+chat-image-webp,L7,S3-spec,async-window-missing,yes,prior-fix (store.ts expireConversationDetails),mechanical-gate,diff-under-review
+chat-video-compressed,R3／R14,S4-plan,deploy-ops-path,yes,BACKLOG-archive.md (:611),mechanical-gate,diff-under-review
+chat-video-compressed,R7,S4-plan,deploy-ops-path,no,.claude/rules/worker/maintenance.md; avatar-video.md,other,diff-under-review
+chat-video-compressed,R1,S4-plan,async-window-missing,yes,.claude/rules/worker/derivative.md,other,diff-under-review
+chat-video-compressed,R5,S4-test-matrix,test-env-blind,yes,chat-video.md (取消不是失敗),code-fix-only,diff-under-review
+email-signup-notice,R2,S4-test-matrix,async-window-missing,yes,.claude/rules/frontend/auth-pages.md,mechanical-gate,diff-under-review
+email-signup-notice,R3,S4-test-matrix,matrix-cell-missing,yes,.claude/rules/frontend/a11y.md INVARIANT[voice-focus-not-on-paid]; BACKLOG.md (5th in family),mechanical-gate,diff-under-review
+email-signup-notice,R1,S4-plan,rule-doc-drift,yes,angular-workspace/CLAUDE.md (cache rule),other,diff-under-review
+email-signup-notice,R3 修法第一版,S5-impl-test,test-env-blind,no,.claude/rules/frontend/a11y.md INVARIANT[voice-focus-not-on-paid] (remedy target),claude-md-text,diff-under-review
+feed-chat-button,原 bug（8 月起「聊天」帶不進貼文）,outside-process,test-env-blind,yes,.claude/rules/frontend/dom-testing.md,other,pre-existing
+feed-chat-button,R1,lean-gate,async-window-missing,yes,.claude/rules/frontend/chat-resend.md,code-fix-only,diff-under-review
+feed-chat-button,R10,lean-gate,test-env-blind,yes,fixture-INVARIANT (CHECK name); same-task-原bug (precedent),other,diff-under-review
+intimacy-notes-chat,R1,S2-discuss,positive-only-tests,no,,mechanical-gate,diff-under-review
+intimacy-notes-chat,R2,S4-plan,enumeration-incomplete,no,,mechanical-gate,diff-under-review
+intimacy-notes-chat,R8,S1-research,enumeration-incomplete,yes,.claude/rules/worker/prompt-assembly-trailing.md item 21,backlog-only,diff-under-review
+journey-scene-voice,R1,S4-test-matrix,test-env-blind,yes,.claude/rules/frontend/journey.md,mechanical-gate,diff-under-review
+journey-scene-voice,L13,S5-impl-test,test-env-blind,yes,BACKLOG.md (3 same-class); app-page.css (per-surface overrides),code-fix-only,diff-under-review
+journey-second-door,R1（明信片被拒後按住 Enter 會買照片；同族 R20 門檻被重複鍵收掉、同包修的「留一张」連按）,S4-test-matrix,matrix-cell-missing,yes,.claude/rules/frontend/a11y.md INVARIANT[voice-focus-not-on-paid] (narrowed in a comment),mechanical-gate,diff-under-review
+journey-second-door,R2（一個心願開出兩趟）,S4-test-matrix,async-window-missing,yes,worker/journey-invite.md,mechanical-gate,diff-under-review
+journey-second-door,R3（等心願的重讀被取代後永遠停住）,S4-test-matrix,async-window-missing,yes,"prior-fix (invite-rejected reread, typing-rejected reread)",backlog-only,diff-under-review
+journey-second-door,R6（門與日記建趟時聽寫沒停）,S4-plan,enumeration-incomplete,yes,journey-scene.md (開層先停聽寫),mechanical-gate,diff-under-review
+journey-second-door,R8（三段註解與程式碼不符）,S4-plan,rule-doc-drift,yes,backend-golang/CLAUDE.md (:execrows 0 meaning),other,diff-under-review
+journey-second-door,R29（門路徑的 0 列拒絕沒有測試觸發）,S4-test-matrix,matrix-cell-missing,yes,backend-golang/CLAUDE.md (same error code != branch covered),code-fix-only,diff-under-review
+journey-threshold,R1,S4-test-matrix,test-env-blind,yes,prior-occurrence (誰佔這 5 格),mechanical-gate,diff-under-review
+journey-threshold,L24,S4-test-matrix,matrix-cell-missing,yes,prior-occurrence (focus falls to body),mechanical-gate,diff-under-review
+journey-threshold,R13,unclear,enumeration-incomplete,no,,other,diff-under-review
+life-thread,L5,lean-gate,deploy-ops-path,yes,BACKLOG-archive.md; ops/rollback.sh (header),other,diff-under-review
+life-thread,R2,S4-test-matrix,enumeration-incomplete,yes,schoolAgeRegister-WHY; BACKLOG.md (2 same-shape),mechanical-gate,diff-under-review
+memory-saved-hint,R5,S4-test-matrix,async-window-missing,yes,.claude/rules/worker/derivative.md; maintenance.md,code-fix-only,diff-under-review
+memory-saved-hint,R7,S4-test-matrix,async-window-missing,yes,internal/derivative/CLAUDE.md (not loaded for worker/conversation),mechanical-gate,diff-under-review
+memory-saved-hint,R4／L3／L4,S4-plan,enumeration-incomplete,yes,memory-invalidation.md 掛點(a),claude-md-text,diff-under-review
+memory-saved-hint,R13,S4-test-matrix,positive-only-tests,yes,features/chat-workspace/CLAUDE.md (首讀失敗不得長得像空的),mechanical-gate,diff-under-review
+memory-saved-hint,R14,S4-test-matrix,enumeration-incomplete,no,,mechanical-gate,diff-under-review
+memory-saved-hint,R15,S4-test-matrix,enumeration-incomplete,yes,"prior-occurrence (chat-video confirm box, preview P19)",mechanical-gate,diff-under-review
+memory-saved-hint,R18,S4-test-matrix,wrong-expectation-pinned,yes,"voice-playback-bar.ts (WHY, not in a loaded rules file)",mechanical-gate,diff-under-review
+memory-saved-hint,R19,S4-test-matrix,matrix-cell-missing,yes,.claude/rules/frontend/a11y.md §Live Region; a11y-focus-handoff.md,other,diff-under-review
+pm-bug-1125,第 2 項（上線後老闆實機發現的淺色白字）,outside-process,test-env-blind,no,,backlog-only,pre-existing
+pm-bug-1125,3a（上線後老闆實機發現的相簿載原圖）,outside-process,rule-doc-drift,yes,angular-workspace/CLAUDE.md §Codemaps 與媒體,backlog-only,pre-existing
+portrait-prompt-revamp,R1,S4-plan,enumeration-incomplete,yes,backend-golang/internal/credit/CLAUDE.md §退款文案誠實閘,mechanical-gate,diff-under-review
+portrait-prompt-revamp,R3,S4-test-matrix,matrix-cell-missing,yes,provider-chain.md (per-cell check before charge); derivative_video_slot_test.go (whitelist),mechanical-gate,diff-under-review
+portrait-prompt-revamp,R4,S3-spec,abuse-cost-surface,no,,other,unclear
+portrait-prompt-revamp,R5,S4-test-matrix,abuse-cost-surface,no,,other,diff-under-review
+portrait-prompt-revamp,R9,S4-test-matrix,matrix-cell-missing,yes,provider-chain.md (half-open),mechanical-gate,diff-under-review
+portrait-prompt-revamp,R10,S3-spec,enumeration-incomplete,yes,character-portrait.md (history apply),mechanical-gate,diff-under-review
+portrait-prompt-revamp,R11,S4-plan,async-window-missing,yes,angular-workspace/CLAUDE.md (cache reread clause),backlog-only,diff-under-review
+portrait-prompt-revamp,R14,S4-plan,abuse-cost-surface,yes,provider-chain.md (Policy.BreakerExempt),mechanical-gate,diff-under-review
+portrait-prompt-revamp,R17,S4-plan,test-env-blind,yes,.claude/rules/frontend/a11y.md §Live Region,mechanical-gate,diff-under-review
+portrait-prompt-revamp,X1,S4-test-matrix,rule-doc-drift,yes,db/CLAUDE.md (identity column rule),mechanical-gate,diff-under-review
+q4-trailing-residue,原 bug（prod 結尾殘渣）,outside-process,vendor-behavior,no,,skill-text,pre-existing
+qwen38-max-retire,R9,S4-plan,enumeration-incomplete,yes,BACKLOG.md (:84),mechanical-gate,diff-under-review
+qwen38-max-retire,R16,S4-plan,vendor-behavior,yes,BACKLOG.md (:283),skill-text,diff-under-review
+qwen38-max-retire,R8,S4-plan,vendor-behavior,yes,BACKLOG.md (:368),other,pre-existing
+qwen38-max-retire,L3,S4-plan,deploy-ops-path,yes,ops/rollback.sh (header :17-22); internal/cocreation/CLAUDE.md (:59),other,unclear
+qwen4-max-chat-rollout,R11,S4-plan,matrix-cell-missing,yes,provider-chain.md (async FAILED has no HTTP status),mechanical-gate,diff-under-review
+qwen4-max-chat-rollout,R7,S4-test-matrix,wrong-expectation-pinned,yes,provider-chain.md,mechanical-gate,diff-under-review
+qwen4-max-chat-rollout,R18,S4-test-matrix,test-env-blind,yes,keepsake-video-director-log-rule (not required for chat text),mechanical-gate,diff-under-review
+qwen4-max-chat-rollout,R10,S5-impl-test,vendor-behavior,yes,prior-occurrence (BytePlus comment stated unmeasured vendor behavior),other,diff-under-review
+qwen4-max-chat-rollout,R14,S4-plan,rule-doc-drift,yes,prompt-assembly-memory.md; prompt-sanitizers.md,claude-md-text,diff-under-review
+qwen4-max-chat-rollout,L13,S5-impl-test,enumeration-incomplete,no,,backlog-only,pre-existing
+qwen4-max-chat-rollout,R15,unclear,rule-doc-drift,no,,code-fix-only,diff-under-review
+qwen4-max-chat-rollout,L23,unclear,enumeration-incomplete,yes,prior-occurrence (other modules lack simplified/traditional folding),code-fix-only,diff-under-review
+raw-persona-limits,R1,lean-gate,abuse-cost-surface,no,.claude/rules/gateway/character-create.md (remedy target),claude-md-text,diff-under-review
+soul-forge-form-ux,R1,S4-plan,matrix-cell-missing,yes,.claude/rules/frontend/a11y.md:36; BACKLOG.md (6th in family),mechanical-gate,diff-under-review
+soul-forge-form-ux,R11,S4-test-matrix,matrix-cell-missing,yes,.claude/rules/frontend/a11y.md:36; BACKLOG.md (same family),mechanical-gate,diff-under-review
+soul-forge-form-ux,R2,S4-plan,matrix-cell-missing,yes,BACKLOG.md (confirm box first-click),code-fix-only,diff-under-review
+soul-forge-form-ux,R3,S4-plan,matrix-cell-missing,yes,.claude/rules/frontend/a11y.md:33,mechanical-gate,diff-under-review
+soul-forge-form-ux,R19,S4-plan,rule-doc-drift,yes,.claude/rules/frontend/a11y.md:32,mechanical-gate,diff-under-review
+soul-forge-form-ux,R13,S3-spec,wrong-expectation-pinned,yes,.claude/rules/frontend/a11y.md:36,mechanical-gate,diff-under-review
+soul-forge-form-ux,R8,S4-test-matrix,async-window-missing,yes,BACKLOG.md (帮我想 request stuck),backlog-only,diff-under-review
+soul-forge-form-ux,R5–R7,S4-test-matrix,enumeration-incomplete,no,,code-fix-only,diff-under-review
+soul-forge-small-fixes,R1,lean-gate,matrix-cell-missing,no,.claude/rules/frontend/a11y.md; a11y-focus-handoff.md,claude-md-text,diff-under-review
+soul-forge-small-fixes,第 1 項選字 Enter（上線 bug，同類再現）,outside-process,enumeration-incomplete,yes,"prior-fix (journey, gallery, explore, my-image each fixed IME Enter)",claude-md-text,pre-existing
+soul-forge-small-fixes,第 4 項原生 disabled 掉焦點（上線 bug，同類再現）,outside-process,test-env-blind,yes,check-a11y-static.mjs (trap-only disabled rule),other,pre-existing
+template-heavy-users,R1,outside-process,other,no,,backlog-only,pre-existing
+template-heavy-users,R4,S4-test-matrix,enumeration-incomplete,yes,character-portrait-pair.md (characterId 驗過才用),skill-text,diff-under-review
+template-heavy-users,R6,S4-plan,matrix-cell-missing,yes,prior-fix (intro page back via ɵrouterPageId); BACKLOG.md (parent item),mechanical-gate,diff-under-review
+template-heavy-users,R7,S4-plan,enumeration-incomplete,yes,BACKLOG.md (2 × 按了沒反應),mechanical-gate,diff-under-review
+template-heavy-users,R8,S4-test-matrix,matrix-cell-missing,yes,".claude/rules/frontend/a11y.md (self-removing press, focus to body)",other,diff-under-review
+template-heavy-users,R10,S4-test-matrix,async-window-missing,yes,BACKLOG-archive.md (:406),mechanical-gate,diff-under-review
+template-heavy-users,R19,S4-test-matrix,async-window-missing,yes,adult-gender-settings.md (switchMap drop),code-fix-only,diff-under-review
+template-heavy-users,R20,S4-test-matrix,async-window-missing,yes,character-portrait-pair.md (read/write order),other,diff-under-review
+template-heavy-users,R28,unclear,rule-doc-drift,yes,a11y-focus-handoff.md (paths: excluded the 5 files),claude-md-text,diff-under-review
+template-heavy-users,R29,S5-impl-test,test-env-blind,no,check-a11y-static.mjs (Rule 5 region-in-block),mechanical-gate,diff-under-review
+template-heavy-users,R30,S5-impl-test,test-env-blind,yes,.claude/rules/frontend/a11y.md (self-removing/disabled press),code-fix-only,diff-under-review
+unusable-reply-failover,R3,S3-spec,abuse-cost-surface,yes,provider-chain.md §Content rejection (threat model applied only to provider codes),mechanical-gate,diff-under-review
+unusable-reply-failover,R1,S4-test-matrix,test-env-blind,yes,reaction-delivery.md INVARIANT[reaction-veto-gate],mechanical-gate,diff-under-review
+unusable-reply-failover,R2,S4-test-matrix,wrong-expectation-pinned,yes,BACKLOG.md; RESEARCH.md (:50),other,diff-under-review
+unusable-reply-failover,L15,S4-plan,enumeration-incomplete,yes,BACKLOG.md (handleFailure stores raw text),other,diff-under-review
+vibe-entry-revamp,R1、R4、R19、R20、R23,S4-plan,positive-only-tests,yes,"internal/cocreation/CLAUDE.md (range exemption passed school-age sentences, 勿改回)",mechanical-gate,diff-under-review
+vibe-entry-revamp,R2,S4-test-matrix,matrix-cell-missing,no,,mechanical-gate,diff-under-review
+vibe-entry-revamp,R2 子機制（孩子／小孩）,S4-test-matrix,positive-only-tests,no,,mechanical-gate,diff-under-review
+vibe-entry-revamp,R3、R2 子機制（不帶「的」家長詞）、R4 子機制、R29,S4-test-matrix,positive-only-tests,no,,mechanical-gate,diff-under-review
+vibe-entry-revamp,R5,S5-impl-test,positive-only-tests,no,,mechanical-gate,diff-under-review
+vibe-entry-revamp,R6、R7、R15、R16、R26（前半）、R30,S4-test-matrix,positive-only-tests,yes,"in-task-PLAN-review (×3, PLAN.md:434/436/457)",mechanical-gate,diff-under-review
+vibe-entry-revamp,R11,S4-test-matrix,matrix-cell-missing,no,,mechanical-gate,diff-under-review
+vibe-entry-revamp,R12、R10、R26（後半）、X2,S4-test-matrix,positive-only-tests,no,,mechanical-gate,diff-under-review
+vibe-entry-revamp,R14,S5-impl-test,positive-only-tests,yes,"vibe-gate-INVARIANT (gate:32-34 規則改動＝加列, untested)",mechanical-gate,diff-under-review
+vibe-entry-revamp,R17,S4-test-matrix,abuse-cost-surface,no,,mechanical-gate,diff-under-review
+vibe-entry-revamp,R32,S4-plan,rule-doc-drift,yes,vibe-gate-INVARIANT (gate:113-114); TestReplyLanguageDiscriminatorTables (precedent),mechanical-gate,diff-under-review
+voice-byteplus-preset,R20,S4-test-matrix,rule-doc-drift,yes,backend-golang/internal/credit/CLAUDE.md §退款文案誠實閘 (loads only under internal/credit/),mechanical-gate,diff-under-review
+voice-byteplus-preset,L11,S4-test-matrix,async-window-missing,no,,mechanical-gate,diff-under-review
+voice-byteplus-preset,R3,S4-test-matrix,deploy-ops-path,no,,other,diff-under-review
+voice-byteplus-preset,R10,S4-test-matrix,test-env-blind,no,check-a11y-static.mjs (region-in-block); .claude/rules/frontend/a11y.md (remedy target),claude-md-text,diff-under-review
+voice-byteplus,R1,S4-plan,matrix-cell-missing,no,,mechanical-gate,diff-under-review
+voice-byteplus,R2,S4-plan,wrong-expectation-pinned,yes,BACKLOG.md (COMMIT 結果不明); derivative-chat-publish.md,mechanical-gate,diff-under-review
+voice-byteplus,R8,S3-spec,enumeration-incomplete,no,V/CLAUDE.md; prompt-sanitizers.md (remedy target),claude-md-text,diff-under-review
+voice-byteplus,R11,S4-plan,deploy-ops-path,no,,mechanical-gate,diff-under-review
+voice-byteplus,R12,S4-test-matrix,deploy-ops-path,yes,backend-golang/CLAUDE.md (零生產 caller),mechanical-gate,diff-under-review
+voice-byteplus,R13,S4-plan,enumeration-incomplete,yes,prior-occurrence (NSFWFollowUpFailures),mechanical-gate,diff-under-review
+voice-byteplus,R14,S4-test-matrix,matrix-cell-missing,no,,mechanical-gate,diff-under-review
+voice-byteplus,R32,S3-spec,abuse-cost-surface,no,,code-fix-only,diff-under-review
+voice-byteplus,R33,S4-test-matrix,enumeration-incomplete,no,,code-fix-only,diff-under-review
+voice-byteplus,R48,S4-test-matrix,async-window-missing,no,"CLAUDE.md(root) (time.Since rule, remedy target)",mechanical-gate,diff-under-review
+voice-byteplus,R50,S4-test-matrix,positive-only-tests,yes,BACKLOG.md (clock advances only on success path),mechanical-gate,diff-under-review
+voice-byteplus,R55,S4-test-matrix,matrix-cell-missing,yes,prior-occurrence (4th); .claude/rules/frontend/chat-room-scroll.md (remedy target),mechanical-gate,diff-under-review
+voice-byteplus,R64,S5-walk,matrix-cell-missing,no,,mechanical-gate,diff-under-review
+voice-byteplus,F7-2（走一趟，HIGH）,unclear,matrix-cell-missing,no,.claude/rules/frontend/a11y.md INVARIANT[voice-focus-not-on-paid] (remedy target),mechanical-gate,diff-under-review
+voice-byteplus,F7-1（走一趟，MEDIUM）,S4-test-matrix,test-env-blind,no,,mechanical-gate,diff-under-review
+voice-preset-timeout,R1,S1-research,vendor-behavior,no,,mechanical-gate,diff-under-review
+voice-tts3,R1,S4-test-matrix,matrix-cell-missing,yes,provider-chain.md (classify at boundary when no HTTP status),mechanical-gate,diff-under-review
+voice-tts3,L11,S4-test-matrix,vendor-behavior,no,provider-chain.md (remedy: add new shapes to guard table),other,diff-under-review
+voice-tts3,L14,S4-test-matrix,matrix-cell-missing,no,,other,diff-under-review

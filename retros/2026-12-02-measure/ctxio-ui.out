@@ -1,0 +1,40 @@
+ui-lane-reviewer, last 21 days: tool_result 21.2 M chars (≈5.3 M tokens); assistant text 0.1 M chars; prompts 316 / 0.25 M chars
+tool                                       calls  M chars  share avg chars
+Bash                                       11562    15.91    75%      1376
+Read                                        2875     4.46    21%      1551
+Edit                                        1795     0.38     2%       214
+Write                                       1498     0.33     2%       222
+mcp__playwright__browser_run_code_unsafe      94     0.08     0%       855
+SubagentHandback                              71     0.00     0%        61
+StructuredOutput                              26     0.00     0%        39
+mcp__playwright__browser_close                 6     0.00     0%        57
+mcp__playwright__browser_evaluate              1     0.00     0%       191
+mcp__playwright__browser_tabs                  1     0.00     0%        41
+mcp__playwright__browser_wait_for              1     0.00     0%        41
+
+Bash output by command key (top 25):
+  sed                                        1089 calls   2.64 M chars  avg    2426
+  cd                                         1441 calls   2.05 M chars  avg    1421
+  grep                                       1819 calls   1.84 M chars  avg    1014
+  W=/Users/huntwu/Desktop/deepweave/deepwe    744 calls   1.18 M chars  avg    1579
+  cat                                         517 calls   0.77 M chars  avg    1480
+  T=/Users/huntwu/Desktop/deepweave/deepwe    301 calls   0.61 M chars  avg    2022
+  python3                                     391 calls   0.56 M chars  avg    1439
+  R=/Users/huntwu/Desktop/deepweave/deepwe    276 calls   0.56 M chars  avg    2030
+  node                                        856 calls   0.50 M chars  avg     589
+  K=/Users/huntwu/Desktop/deepweave/deepwe    229 calls   0.36 M chars  avg    1592
+  cut                                         254 calls   0.36 M chars  avg    1403
+  tail                                        287 calls   0.34 M chars  avg    1168
+  ls                                          440 calls   0.33 M chars  avg     746
+  F=/Users/huntwu/Desktop/deepweave/deepwe    157 calls   0.30 M chars  avg    1928
+  wc                                          145 calls   0.22 M chars  avg    1506
+  P=/Users/huntwu/Desktop/deepweave/deepwe    107 calls   0.21 M chars  avg    1994
+  B=/Users/huntwu/Desktop/deepweave/deepwe     98 calls   0.21 M chars  avg    2132
+  A=/Users/huntwu/Desktop/deepweave/deepwe    131 calls   0.19 M chars  avg    1451
+  docker exec                                 335 calls   0.18 M chars  avg     550
+  git diff                                     50 calls   0.16 M chars  avg    3180
+  D=/Users/huntwu/Desktop/deepweave/deepwe     59 calls   0.15 M chars  avg    2598
+  J=/Users/huntwu/Desktop/deepweave/deepwe     50 calls   0.11 M chars  avg    2109
+  L=/Users/huntwu/.claude/skills/seven-pha     45 calls   0.10 M chars  avg    2277
+  dbq.py                                       89 calls   0.10 M chars  avg    1080
+  for                                          72 calls   0.10 M chars  avg    1330

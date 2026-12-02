@@ -1,0 +1,35 @@
+type                                                           n        $  share    $/n  turns first k  last k  effort
+tdd-guide                                                    313  1966.89  24.8%   6.28     63      19     275  {'high': 21998}
+ui-lane-reviewer                                              70   829.52  10.5%  11.85    152      26     320  {'xhigh': 11053}
+lane-reviewer [wf]                                           123   775.68   9.8%   6.31     62      18     319  {'xhigh': 8208}
+doc-slice                                                    192   634.99   8.0%   3.31     31      18     210  {'high': 7126}
+pr-test-analyzer [wf]                                         58   557.97   7.0%   9.62    104      18     325  {'xhigh': 6291}
+converge-verifier [wf]                                        80   488.17   6.2%   6.10     57      26     301  {'xhigh': 5061}
+code-explorer                                                127   346.48   4.4%   2.73     29      19     243  {'high': 3798}
+lane-reviewer                                                 44   314.68   4.0%   7.15     66      17     364  {'xhigh': 2948}
+blind-judge                                                  541   250.64   3.2%   0.46      3       5      51  {'high': 2030}
+ui-lane-reviewer [wf]                                         29   228.00   2.9%   7.86    119      27     290  {'xhigh': 3272}
+comment-analyzer [wf]                                         66   213.76   2.7%   3.24     32      18     245  {'high': 2202}
+security-reviewer [wf]                                        39   172.81   2.2%   4.43     55      19     250  {'xhigh': 2193}
+quick-task                                                    50   166.97   2.1%   3.34     33      17     151  {'high': 1855}
+converge-verifier                                             24   152.18   1.9%   6.34     72      26     315  {'xhigh': 1609}
+silent-failure-hunter [wf]                                    54   147.82   1.9%   2.74     40      18     181  {'high': 2161}
+go-reviewer [wf]                                              42   129.27   1.6%   3.08     43      19     177  {'high': 1818}
+database-reviewer [wf]                                        21   122.30   1.5%   5.82     69      19     276  {'xhigh': 1420}
+a11y-architect [wf]                                           32   111.29   1.4%   3.48     30      21     236  {'xhigh': 990}
+typescript-reviewer [wf]                                      36    81.14   1.0%   2.25     36      20     149  {'high': 1289}
+general-purpose                                               11    77.48   1.0%   7.04     49      45     274  {'xhigh': 509, 'high': 213}
+code-architect                                                31    65.84   0.8%   2.12     13      17     158  {'xhigh': 531}
+None [wf]                                                      6    35.59   0.4%   5.93     58      75     271  {'xhigh': 336, 'high': 127}
+planner                                                        2    16.52   0.2%   8.26     52      19     389  {'xhigh': 104}
+Explore                                                        2    13.20   0.2%   6.60     86      20     333  {'xhigh': 171}
+pr-test-analyzer                                               3     9.70   0.1%   3.23     41      18     162  {'xhigh': 132}
+security-reviewer                                              3     8.30   0.1%   2.77     47      19     157  {'xhigh': 154}
+database-reviewer                                              1     4.85   0.1%   4.85     48      18     257  {'xhigh': 48}
+go-reviewer                                                    2     3.17   0.0%   1.58     30      18     111  {'high': 61}
+python-reviewer [wf]                                           2     3.04   0.0%   1.52     24      18     109  {'high': 49}
+silent-failure-hunter                                          2     2.99   0.0%   1.49     32      17     114  {'high': 64}
+comment-analyzer                                               1     1.91   0.0%   1.91     18      17     188  {'high': 18}
+web-fetch                                                     16     0.00   0.0%   0.00      3       5      36  {'medium': 49}
+total $7933.14 across 2023 agents (42 project dirs)
+data quality: unpriced 53  no_usage 0  no_message_id 0  bad_json 0  no_timestamp 0

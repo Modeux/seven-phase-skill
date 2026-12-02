@@ -1,0 +1,27 @@
+on-demand instruction files, last 21 days: $238
+file                                                                             ~tok  runs  in wt       $
+backend-golang/CLAUDE.md                                                         5021   367    275      24
+angular-workspace/CLAUDE.md                                                      4448   242    180      15
+angular-workspace/projects/frontend/src/app/features/chat-workspace/CLAUDE.md   10354   102     72      14
+CLAUDE.md                                                                        3392   240    240      14
+backend-golang/internal/worker/CLAUDE.md                                         4222   180    133      10
+.claude/rules/gateway/provider-chain.md                                          9146    75     55       8
+.claude/rules/frontend/dom-testing.md                                            4878   101     89       7
+.claude/rules/frontend/a11y.md                                                   6136   105     61       7
+.claude/rules/worker/prompt-assembly-trailing.md                                 7275    71     48       6
+.claude/rules/frontend/journey.md                                               12763    33     25       6
+backend-golang/internal/aiclient/CLAUDE.md                                      11080    45     35       6
+backend-golang/internal/journey/CLAUDE.md                                       12589    26     23       5
+.claude/rules/gateway/provider-chain-budget.md                                   5924    71     55       5
+.claude/rules/gateway/model-slots.md                                             7656    51     40       5
+.claude/rules/gateway/character-portrait.md                                      7031    52     40       5
+.claude/rules/worker/journey.md                                                 12531    27     21       5
+.claude/rules/worker/prompt-assembly-blocks.md                                   4468    68     46       5
+.claude/rules/worker/memory-gates.md                                             5084    63     47       4
+.claude/rules/worker/prompt-assembly.md                                          4785    73     50       4
+db/CLAUDE.md                                                                     4224    66     53       4
+.claude/rules/frontend/css.md                                                    6935    43     36       4
+.claude/rules/worker/prompt-assembly-memory.md                                   4344    68     48       4
+.claude/rules/worker/prompt-assembly-fuses.md                                    4785    62     46       3
+backend-golang/internal/character/CLAUDE.md                                     11308    24     22       3
+.claude/rules/skill-triggers.md                                                   799   240    240       3

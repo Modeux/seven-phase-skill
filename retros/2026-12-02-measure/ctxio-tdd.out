@@ -1,0 +1,35 @@
+tdd-guide, last 21 days: tool_result 72.5 M chars (≈18.1 M tokens); assistant text 0.2 M chars; prompts 712 / 0.55 M chars
+tool                                       calls  M chars  share avg chars
+Bash                                       15166    35.73    49%      2356
+Read                                        4537    34.17    47%      7532
+Edit                                        8646     2.08     3%       241
+Write                                       1925     0.48     1%       251
+SubagentHandback                             317     0.02     0%        62
+?                                              3     0.00     0%       616
+
+Bash output by command key (top 25):
+  grep                                       4358 calls   9.54 M chars  avg    2189
+  sed                                        1868 calls   6.69 M chars  avg    3583
+  W=/Users/huntwu/Desktop/deepweave/deepwe    712 calls   3.05 M chars  avg    4286
+  gate.py                                    1742 calls   2.22 M chars  avg    1272
+  cat                                         566 calls   1.64 M chars  avg    2896
+  T=/Users/huntwu/Desktop/deepweave/deepwe    370 calls   1.48 M chars  avg    4010
+  B=/Users/huntwu/Desktop/deepweave/deepwe    297 calls   1.31 M chars  avg    4424
+  cd                                          327 calls   0.94 M chars  avg    2866
+  ls                                          338 calls   0.80 M chars  avg    2380
+  mutate.py                                   405 calls   0.77 M chars  avg    1903
+  wc                                          169 calls   0.56 M chars  avg    3327
+  git                                         221 calls   0.52 M chars  avg    2353
+  head                                        208 calls   0.44 M chars  avg    2133
+  R=/Users/huntwu/Desktop/deepweave/deepwe     78 calls   0.39 M chars  avg    5030
+  D=/Users/huntwu/Desktop/deepweave/deepwe    104 calls   0.35 M chars  avg    3340
+  python3                                     388 calls   0.33 M chars  avg     841
+  A=/Users/huntwu/Desktop/deepweave/deepwe    105 calls   0.33 M chars  avg    3096
+  F=/Users/huntwu/Desktop/deepweave/deepwe    109 calls   0.28 M chars  avg    2581
+  git status                                   94 calls   0.27 M chars  avg    2860
+  P=/Users/huntwu/Desktop/deepweave/deepwe     61 calls   0.26 M chars  avg    4309
+  I=/Users/huntwu/Desktop/deepweave/deepwe    151 calls   0.24 M chars  avg    1609
+  mkdir                                        99 calls   0.18 M chars  avg    1807
+  M=/Users/huntwu/Desktop/deepweave/deepwe     34 calls   0.17 M chars  avg    4902
+  diff                                         57 calls   0.16 M chars  avg    2826
+  git diff                                     45 calls   0.16 M chars  avg    3559
