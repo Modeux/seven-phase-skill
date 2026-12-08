@@ -10,6 +10,7 @@ Usage:
   python3 gate.py lint --tree T [--pkg P ...] [--concurrency 2] [--memlimit 3000MiB] [--gogc 50] [--image I]
                        [--timeout 40m] [--max-wait 1800] [--clean-docker] [--ignore-prefix tmp/ ... | --no-ignore]
   python3 gate.py clean-docker [--apply]
+  python3 gate.py --await OUT [--await-max SECONDS]
 Shared: --out FILE (default <T>/tmp/gate/<mode>-<time>.out), --expect red|green, --known-red FILE, --no-known-red,
         --label TEXT
 
@@ -58,6 +59,12 @@ First stdout line: GATE <mode> <verdict> pass=N fail=N skip=N <sec>s out=<path>.
 machine-readable results to <out>.summary.json; `packages` there is {"./internal/x": tests run (pass + fail, no skip)}
 for go test runs, a missing key meaning 0, and null for every other mode.
 
+--await OUT waits, in one blocking call, for the gate started in the background with that exact --out, then prints
+what that run printed and exits with its code. Past --await-max seconds (default 270, inside a subagent's 5-minute
+prompt cache) it prints `GATE AWAIT-RUNNING` and exits 124: call it again. A run that was killed prints
+`GATE AWAIT-ENDED` (exit 2), never a verdict; no run at that --out within 30 s prints `GATE AWAIT-NO-RUN` (exit 2).
+A run without --out cannot be awaited. A second gate on an --out that a live gate is writing is a tool error.
+
 The command line refuses a tree with an unrecovered mutate.py run (exit 2). Import: gate.run_gate(argv) returns the
 summary dict, raises ToolError and does not make that check; gate.pending_mutation(tree) is that check.
 """
@@ -74,6 +81,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import _dockerclean  # noqa: E402
+import _runlock  # noqa: E402
 
 EXIT_MISMATCH = 1
 EXIT_TOOL = 2
@@ -1655,15 +1663,56 @@ def render(s):
     return lines + tail
 
 
+def await_run(args):
+    ap = argparse.ArgumentParser(prog="gate.py --await", description="Wait for the gate writing OUT; print its report.")
+    ap.add_argument("--await", dest="out", required=True)
+    ap.add_argument("--await-max", dest="max_s", type=float, default=_runlock.DEFAULT_MAX_S)
+    ns, rest = ap.parse_known_args(args)
+    if rest:
+        raise ToolError(f"--await takes only --await-max, got: {' '.join(rest)}")
+    out = os.path.abspath(ns.out)
+    state, info = _runlock.wait(out, ns.max_s)
+    if state == "no-run":
+        print(f"GATE AWAIT-NO-RUN: no gate.py run started writing {out} within "
+              f"{min(_runlock.START_GRACE_S, ns.max_s):g}s; launch it with this exact --out")
+        return EXIT_TOOL
+    who = _runlock.describe(info)
+    if state == "running":
+        print(f"GATE AWAIT-RUNNING: still running after {ns.max_s:g}s ({who}); call --await again")
+        return _runlock.EXIT_STILL_RUNNING
+    summary_path = out + ".summary.json"
+    summary = None
+    if _runlock.fresh(summary_path, info):
+        try:
+            summary = json.loads(pathlib.Path(summary_path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            summary = None
+    if summary is None:
+        print(f"GATE AWAIT-ENDED: the run ({who}) ended without a result at {out} (killed); not a verdict")
+        return EXIT_TOOL
+    if summary.get("verdict") == "TOOL-ERROR":
+        print(f"GATE TOOL-ERROR: {summary.get('error', '')}")
+        return EXIT_TOOL
+    print("\n".join(render(summary)))
+    return summary["exit"]
+
+
 def main(argv=None):
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, _on_signal)
     args = sys.argv[1:] if argv is None else argv
     try:
+        if any(a == "--await" or a.startswith("--await=") for a in args):
+            return await_run(args)
         ns = parse_args(args)
         if ns.mode == "clean-docker":
             print("\n".join(clean_docker(ns)))
             return 0
+        if ns.out:
+            try:
+                _runlock.hold(os.path.abspath(ns.out))
+            except _runlock.Busy as e:
+                raise ToolError(str(e))
         summary = run_gate(args, check_pending=True)
     except ToolError as e:
         print(f"GATE TOOL-ERROR: {e}")

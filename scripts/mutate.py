@@ -4,6 +4,7 @@
 Usage:
   python3 mutate.py --tree T --manifest M.txt --out RUN.out [--only NAME ...] [--allow-main] [--no-baseline]
   python3 mutate.py --tree T --recover [--force] [--out RUN.out]
+  python3 mutate.py --await RUN.out [--await-max SECONDS]
 
 Manifest (or .json: {"test": "...", "mutations": [{"name","desc","test","files":[{"path","old","new"}]}]}):
   test: fe --project frontend --include projects/frontend/src/app/x.spec.ts     # default for the file
@@ -44,6 +45,12 @@ restored: --force only clears the pointer that blocks new runs, and any mutant s
 Exit: 0 all KILLED; 1 some SURVIVED; 2 some INVALID, or a tool error, or interrupted, or a restore that failed.
 First stdout line: MUTATE KILLED=N SURVIVED=N INVALID=N exit=N out=<path>. --out holds per-mutation evidence;
 <out>.d/ the full gate outputs; <out>.summary.json the results.
+
+--await RUN.out waits, in one blocking call, for the run started in the background with that exact --out, then prints
+what that run printed and exits with its code. It returns after --await-max seconds (default 270, inside the 5-minute
+prompt cache of a subagent) with `MUTATE AWAIT-RUNNING ... N/M mutations done` and exit 124: call it again. A run that
+was killed or crashed prints `MUTATE AWAIT-ENDED` (exit 2) and is never read as a result; no run at that --out within
+30 s prints `MUTATE AWAIT-NO-RUN` (exit 2). A second run on an --out that a live run is writing is a tool error.
 """
 import argparse
 import collections
@@ -64,6 +71,7 @@ import traceback
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import gate  # noqa: E402
+import _runlock  # noqa: E402
 from gate import ToolError  # noqa: E402
 
 EXIT_SURVIVED = 1
@@ -729,7 +737,7 @@ def _evidence_section(r):
     return "\n".join(lines)
 
 
-def _write_evidence(out, rows, runner):
+def _write_evidence(out, rows, runner, planned, done=False):
     code = _exit_code(rows, runner)
     body = [_first_line(rows, code, out)] + _table(rows)
     if runner.fatal:
@@ -740,15 +748,43 @@ def _write_evidence(out, rows, runner):
     summary = {
         "killed": c["KILLED"], "survived": c["SURVIVED"], "invalid": c["INVALID"], "exit": code, "out": str(out),
         "tree": runner.tree.root, "interrupted": runner.stop, "restore_error": runner.fatal,
+        "planned": planned, "done": done,
         "mutations": [{k: r[k] for k in ("name", "desc", "test", "result", "killed_by", "reason", "gate_verdict", "gate_out", "warn")} for r in rows],
     }
     pathlib.Path(str(out) + ".summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
-    return code
+    return summary
+
+
+def _report_lines(summary):
+    """What a run prints when it ends; --await prints the same lines from the summary."""
+    rows = summary["mutations"]
+    lines = [_first_line(rows, summary["exit"], summary["out"])] + _table(rows)
+    if summary["interrupted"]:
+        lines.append(summary["interrupted"])
+    if summary["restore_error"]:
+        lines.append(f"RESTORE FAILED: {summary['restore_error']}")
+    return lines
 
 
 def run(args):
     if not args.manifest or not args.out:
         raise ToolError("--manifest and --out are required unless --recover")
+    out = pathlib.Path(os.path.abspath(args.out))
+    try:
+        _runlock.hold(out)
+    except _runlock.Busy as e:
+        raise ToolError(str(e))
+    try:
+        return _run(args, out)
+    except ToolError as e:
+        # INVARIANT: an awaiter reads the summary, not this process's stdout, so a tool error must land there too.
+        pathlib.Path(str(out) + ".summary.json").write_text(json.dumps(
+            {"tool_error": str(e), "exit": EXIT_INVALID, "out": str(out), "done": True}, ensure_ascii=False, indent=1),
+            encoding="utf-8")
+        raise
+
+
+def _run(args, out):
     tree = Tree(args.tree)
     mutations = load_manifest(args.manifest)
     if args.only:
@@ -760,7 +796,6 @@ def run(args):
     for m in mutations:
         for h in m.hunks:
             tree.rel(h.path)
-    out = pathlib.Path(os.path.abspath(args.out))
     writes_tree = any(not _use_overlay(m) for m in mutations)
     if writes_tree and tree.is_main and not args.allow_main:
         raise ToolError(f"{tree.root} is the main checkout; mutations that write the tree need --allow-main")
@@ -793,18 +828,63 @@ def run(args):
     rows = []
     for m in mutations:
         rows.append(runner.process(m))
-        _write_evidence(out, rows, runner)
-    code = _write_evidence(out, rows, runner)
-    print(_first_line(rows, code, out))
-    print("\n".join(_table(rows)))
-    if runner.stop:
-        print(runner.stop)
-    if runner.fatal:
-        print(f"RESTORE FAILED: {runner.fatal}")
-    return code
+        _write_evidence(out, rows, runner, len(mutations))
+    summary = _write_evidence(out, rows, runner, len(mutations), done=True)
+    print("\n".join(_report_lines(summary)))
+    return summary["exit"]
+
+
+def _load_summary(path):
+    try:
+        return json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def await_run(argv):
+    ap = _Parser(prog="mutate.py --await", description="Wait for the mutate.py run writing OUT; print its report.")
+    ap.add_argument("--await", dest="out", required=True)
+    ap.add_argument("--await-max", dest="max_s", type=float, default=_runlock.DEFAULT_MAX_S)
+    args = ap.parse_args(argv)
+    out = os.path.abspath(args.out)
+    state, info = _runlock.wait(out, args.max_s)
+    if state == "no-run":
+        print(f"MUTATE AWAIT-NO-RUN: no mutate.py run started writing {out} within "
+              f"{min(_runlock.START_GRACE_S, args.max_s):g}s; launch it with this exact --out")
+        return EXIT_INVALID
+    summary_path = out + ".summary.json"
+    summary = _load_summary(summary_path) if _runlock.fresh(summary_path, info) else None
+    who = _runlock.describe(info)
+    if state == "running":
+        done = len(summary["mutations"]) if summary and "mutations" in summary else 0
+        planned = summary.get("planned", "?") if summary else "?"
+        print(f"MUTATE AWAIT-RUNNING: still running after {args.max_s:g}s ({who}; {done}/{planned} mutations done); "
+              f"call --await again")
+        return _runlock.EXIT_STILL_RUNNING
+    if summary is None:
+        print(f"MUTATE AWAIT-ENDED: the run ({who}) ended without a result at {out}: killed, or crashed before its "
+              f"first mutation finished; if it was mutating the tree, run --recover")
+        return EXIT_INVALID
+    if summary.get("tool_error"):
+        print(f"MUTATE TOOL-ERROR: {summary['tool_error']}")
+        return EXIT_INVALID
+    if not summary.get("done"):
+        print(f"MUTATE AWAIT-ENDED: the run ({who}) stopped after {len(summary['mutations'])} of {summary['planned']} "
+              f"mutations without finishing (killed); not a result. If it was mutating the tree, run --recover")
+        print("\n".join(_table(summary["mutations"])))
+        return EXIT_INVALID
+    print("\n".join(_report_lines(summary)))
+    return summary["exit"]
 
 
 def main(argv=None):
+    args_in = sys.argv[1:] if argv is None else list(argv)
+    if any(a == "--await" or a.startswith("--await=") for a in args_in):
+        try:
+            return await_run(args_in)
+        except ToolError as e:
+            print(f"MUTATE TOOL-ERROR: {e}")
+            return EXIT_INVALID
     ap = _Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tree", required=True)
     ap.add_argument("--manifest")

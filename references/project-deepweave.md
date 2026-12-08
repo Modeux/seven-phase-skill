@@ -13,6 +13,7 @@ gate.py ai --tree T --repo <主 checkout> [--kind pytest|ruff|mypy] [PATH ...]
 gate.py clean-docker [--apply]                                 # 列／清殘留 testcontainers（平常不必手動跑，見下面「測試容器自動清」）
 gate.py lint --tree T [--pkg ./internal/x/...] [--clean-docker] # Go golangci 整包：OOM 自動分批到跑完，沒跑完＝INCOMPLETE
 共用：--out FILE、--expect red、--known-red FILE、--no-known-red、--label
+gate.py --await OUT [--await-max 秒]                           # 等背景跑的那一次結束，印它的報告與 exit（124＝還在跑，再叫一次）
 ```
 - 第一行 `GATE <mode> <verdict> pass=N fail=N skip=N <秒>s out=<路徑>`，機器讀 `<out>.summary.json`。
 - verdict：`GREEN`；`RED`（斷言失敗）；`RED-KNOWN`（全部落在既存紅名單，算過）；`BUILD-FAIL`；`NO-TESTS`；`INCOMPLETE`（panic、逾時、被殺、有測試沒跑完、名單外的 unhandled）；`SLOT-TIMEOUT`。後四種都不是綠。
@@ -31,7 +32,9 @@ gate.py lint --tree T [--pkg ./internal/x/...] [--clean-docker] # Go golangci �
 **突變一律走 `mutate.py`，不要手改檔再還原**：
 ```
 python3 ~/.claude/skills/seven-phase/scripts/mutate.py --tree T --manifest M.txt --out <片號>-mutation-run.out [--only NAME] [--recover]
+python3 ~/.claude/skills/seven-phase/scripts/mutate.py --await <片號>-mutation-run.out   # 背景跑的那一次結束才回，印它的報告與 exit
 ```
+- **背景跑就用 `--await` 等**：`--out` 寫絕對路徑，沒事可做時 `--await` 一次；270 秒內沒完印 `MUTATE AWAIT-RUNNING …N/M`（exit 124），再叫一次；被殺的印 `AWAIT-ENDED`（exit 2），半途的列不是結果。不要用 `ls`／`tail`／`date` 查 `.out.d`。
 manifest 是純文字（`test:` 可放檔頭當預設），同一突變可有多個 `file:`：
 ```
 test: go --pkg ./internal/x

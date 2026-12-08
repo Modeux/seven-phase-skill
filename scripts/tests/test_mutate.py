@@ -1016,5 +1016,127 @@ class SelectionAndOutputTest(MutateHarness):
         self.assertIn("test_bad", r.stdout)
 
 
+class AwaitTest(MutateHarness):
+    """`--await OUT`: one blocking call that returns the run's own report, in place of polling the evidence dir."""
+
+    def awaiting(self, *args, out=None, timeout=90):
+        return self.run_tool(MUTATE, "--await", out or self.out, *args, timeout=timeout)
+
+    def spawn_await(self, out=None):
+        p = subprocess.Popen([sys.executable, str(MUTATE), "--await", str(out or self.out)],
+                             env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(lambda: p.poll() is None and p.kill())
+        return p
+
+    def mutated(self):
+        return "MUTANT" in self.fe_file.read_text(encoding="utf-8")
+
+    def live_kill_run(self, seconds):
+        """A run whose mutated gate goes red only after `seconds`; returns once the mutant is in the tree."""
+        self.fake_fe_on("MUTANT", "fe_red", sleep=seconds)
+        p = self.spawn(self.manifest(self.fe_block()))
+        self.addCleanup(self.kill_fake_children)
+        self.assertTrue(wait_until(self.mutated), "never mutated")
+        return p
+
+    def test_await_blocks_until_the_run_ends_and_prints_the_runs_report_and_exit(self):
+        p = self.live_kill_run(2)
+        r = self.awaiting()
+        self.assertIsNotNone(p.poll(), "await returned while the run was still going")
+        run_out, _ = p.communicate(timeout=30)
+        self.assertEqual(p.returncode, 0, run_out)
+        self.assertEqual(r.returncode, p.returncode, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.splitlines()[0], run_out.splitlines()[0])
+        self.assertIn("M-a | KILLED", r.stdout)
+
+    def test_await_past_its_limit_says_still_running_and_leaves_the_run_alone(self):
+        p = self.live_kill_run(30)
+        t0 = time.monotonic()
+        r = self.awaiting("--await-max", "1")
+        self.assertLess(time.monotonic() - t0, 15)
+        self.assertEqual(r.returncode, 124, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("MUTATE AWAIT-RUNNING"), r.stdout)
+        self.assertIsNone(p.poll())
+        p.send_signal(signal.SIGTERM)
+        p.communicate(timeout=30)
+        self.assert_clean_tree()
+
+    def test_a_killed_run_is_never_reported_as_finished_even_with_an_earlier_result_at_the_same_out(self):
+        self.fake_fe_on("MUTANT", "fe_green")
+        first = self.mutate(self.manifest(self.fe_block()))
+        self.assertIn("SURVIVED=1", first.stdout)
+        # WHY: the baseline hangs, so the second run dies before writing anything; only the first run's report exists.
+        self.fake(npx={**text_replay("fe_green"), "sleep": 60})
+        p = self.spawn(self.manifest(self.fe_block()))
+        self.addCleanup(self.kill_fake_children)
+        self.assertTrue(wait_until(lambda: len(self.calls("npx")) >= 3), "second baseline never started")
+        waiter = self.spawn_await()
+        time.sleep(0.5)
+        self.assertIsNone(waiter.poll(), "await returned the earlier run's report while the new run was live")
+        p.kill()
+        p.communicate(timeout=30)
+        out, _ = waiter.communicate(timeout=30)
+        self.assertEqual(waiter.returncode, 2, out)
+        self.assertTrue(out.startswith("MUTATE AWAIT-ENDED"), out)
+        self.assertNotIn("SURVIVED=1", out)
+
+    def test_a_run_killed_midway_is_not_read_as_its_partial_result(self):
+        self.fake_fe_on("MUTANT", "fe_green", sleep=60)
+        p = self.spawn(self.manifest(self.go_block() + self.fe_block()))
+        self.addCleanup(self.kill_fake_children)
+        self.addCleanup(lambda: self.run_tool(MUTATE, "--tree", self.wt, "--recover"))
+        self.assertTrue(wait_until(self.mutated), "second mutation never started")
+        p.kill()
+        p.communicate(timeout=30)
+        r = self.awaiting()
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertTrue(r.stdout.startswith("MUTATE AWAIT-ENDED"), r.stdout)
+        self.assertIn("1 of 2", r.stdout)
+
+    def test_a_run_killed_before_it_wrote_anything_does_not_inherit_the_earlier_summary(self):
+        self.fake_fe_on("MUTANT", "fe_green")
+        self.assertIn("SURVIVED=1", self.mutate(self.manifest(self.fe_block())).stdout)
+        # WHY: a run that dies between taking the --out and clearing the old summary; simulated by a bare holder.
+        hold = ("import sys, time; sys.path.insert(0, sys.argv[1]); import _runlock; _runlock.hold(sys.argv[2]); "
+                "print('held', flush=True); time.sleep(60)")
+        h = subprocess.Popen([sys.executable, "-c", hold, str(MUTATE.parent), str(self.out)], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(h.stdout.close)
+        self.assertEqual(h.stdout.readline().strip(), "held")
+        h.kill()
+        h.wait(timeout=10)
+        r = self.awaiting()
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertTrue(r.stdout.startswith("MUTATE AWAIT-ENDED"), r.stdout)
+        self.assertNotIn("SURVIVED=1", r.stdout)
+
+    def test_await_with_no_run_at_that_out_fails_fast(self):
+        t0 = time.monotonic()
+        r = self.awaiting("--await-max", "1", out=self.fresh_out())
+        self.assertLess(time.monotonic() - t0, 15)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("MUTATE AWAIT-NO-RUN"), r.stdout)
+
+    def test_second_run_on_a_live_out_is_refused_and_the_first_report_stands(self):
+        p = self.live_kill_run(2)
+        other = self.mutate(self.manifest(self.go_block()), tree=self.main)
+        self.assertEqual(other.returncode, 2, other.stdout + other.stderr)
+        self.assertIn("another run is still writing", other.stdout)
+        r = self.awaiting()
+        p.communicate(timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("M-a | KILLED", r.stdout)
+        self.assertNotIn("G-a", r.stdout)
+
+    def test_a_tool_error_reaches_the_awaiter(self):
+        bad = self.manifest("=== M-a no file block\n")
+        run = self.mutate(bad)
+        self.assertEqual(run.returncode, 2, run.stdout)
+        r = self.awaiting()
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.splitlines()[0], run.stdout.splitlines()[0])
+        self.assertTrue(r.stdout.startswith("MUTATE TOOL-ERROR"), r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

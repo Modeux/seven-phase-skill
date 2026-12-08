@@ -1563,5 +1563,53 @@ class FixtureSanityTest(unittest.TestCase):
             self.assertNotIn("/Users/huntwu/Desktop", p.read_text(encoding="utf-8"), p.name)
 
 
+class AwaitTest(Harness):
+    """`gate.py --await OUT` returns the background run's own report; a run that died is never read as a verdict."""
+
+    def spawn_gate(self, out):
+        p = subprocess.Popen([sys.executable, str(GATE), "go", "--tree", str(self.tree), "--pkg", LOGGER, "--out", str(out)],
+                             env=self.env, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(lambda: p.poll() is None and p.kill())
+        deadline = time.time() + 10
+        while time.time() < deadline and not self.calls("go"):
+            time.sleep(0.05)
+        self.assertTrue(self.calls("go"), "go never started")
+        return p
+
+    def kill_go(self):
+        for c in self.calls("go"):
+            if _alive(c["pid"]):
+                os.kill(c["pid"], signal.SIGKILL)
+
+    def test_await_prints_the_runs_report_and_exit(self):
+        self.fake(go={**go_replay("go_red"), "sleep": 2})
+        out = self.fresh_out()
+        p = self.spawn_gate(out)
+        r = self.gate("--await", out)
+        self.assertIsNotNone(p.poll(), "await returned while the run was still going")
+        run_out, _ = p.communicate(timeout=30)
+        self.assertEqual(p.returncode, 1, run_out)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.first, run_out.splitlines()[0])
+        self.assertIn(" RED ", r.first)
+
+    def test_await_on_a_killed_run_says_it_ended_without_a_result(self):
+        self.fake(go={"text": "", "sleep": 60})
+        out = self.fresh_out()
+        p = self.spawn_gate(out)
+        self.addCleanup(self.kill_go)
+        waiter = subprocess.Popen([sys.executable, str(GATE), "--await", str(out)], env=self.env,
+                                  stdout=subprocess.PIPE, text=True)
+        self.addCleanup(waiter.stdout.close)
+        time.sleep(0.5)
+        self.assertIsNone(waiter.poll())
+        p.kill()
+        p.communicate(timeout=30)
+        text, _ = waiter.communicate(timeout=30)
+        self.assertEqual(waiter.returncode, 2, text)
+        self.assertTrue(text.startswith("GATE AWAIT-ENDED"), text)
+
+
 if __name__ == "__main__":
     unittest.main()
