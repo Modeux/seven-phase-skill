@@ -37,7 +37,7 @@
 ## 收斂驗證
 - 只驗「有爭議／HIGH 以上／需 owner 拍板」的條目：小包 1 路、大包依條目量 2 路起（同層的條目放同一路，例：偵測面、追蹤、單一服務、時間預算）。
 - agent：`converge-verifier`（xhigh，有 Write 寫報告）。
-- 驗證員 ≥2 顆時用 `Workflow` 扇出（owner 已同意的用法；先載 `workflow-authoring`；第 6 階段內審同法，見 `phases/6-review.md` §4）：`agent(prompt, {agentType: 'converge-verifier', schema})`，frontmatter 的 effort 會保留（實測 xhigh）。**Workflow 內的 subagent 被 harness 擋寫報告檔**（「Subagents should return findings as text」，探針檔照寫）——schema 放 `report_markdown` 全文欄位，主 session 從結果落檔，任務書不要求寫報告檔。
+- 驗證員 ≥2 顆時用 `Workflow` 扇出（owner 已同意的用法；先載 `workflow-authoring`；第 6 階段內審同法，見 `phases/6-review.md` §4）：`agent(prompt, {agentType: 'converge-verifier', schema})`，frontmatter 的 effort 會保留（實測 xhigh）。**Workflow 內的 subagent 被 harness 擋寫報告檔**（「Subagents should return findings as text」，探針檔照寫；12-08 查：10-01 起被擋的 78 次全是單顆 Agent、檔名全是 `report`／`summary` 開頭——判準是檔名、不限 Workflow，見 SKILL.md「委派」）——schema 放 `report_markdown` 全文欄位，主 session 從結果落檔，任務書不要求寫報告檔。
 - 其餘條目由修復者邊修邊確認，修復片和驗證員同時開工（`phases/7-converge.md` §1「不必驗證的條目先修」）。
 - **一波派完，不拆細**：吃 Docker 的指令經 `scripts/dockerslot.py` 排隊，驗證員不分波。每顆約 20–30 分鐘、和條數幾乎無關（10-16 量 91 顆：5 條約 21 分、10–15 條 19–30 分），固定成本約 20 分——拆得更細只多付固定成本、不會更快。LOW 改用 Sonnet 5.5 或 high 另派一顆也一樣：它跟 xhigh 那幾顆同時跑，總時間看最慢那顆，而 LOW 本來就不另派驗證。
 
