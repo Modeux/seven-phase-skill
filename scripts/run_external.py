@@ -9,11 +9,14 @@ A log is written next to --out as ext-<lane>.log, and a status file as <out stem
 (lane-codex.md -> lane-codex.status.json) that reviewcov.py reads. The CLI writes to <out>.partial;
 only a zero-exit, non-blank report replaces <out>, so a failure never clobbers or impersonates a report.
 Exit: 0 ok; the CLI's exit code when it failed; 3 when it exited 0 without a report; 2 agy packet too big;
-124 agy hit --print-timeout (partial output kept, never promoted).
+124 agy hit --print-timeout, or any lane ran past its wall clock (--timeout SECONDS, default codex 45 min,
+grok 60 min, agy 40 min), when the CLI and everything it started are killed (partial output kept, never promoted).
 Pitfalls: references/external-review.md.
 """
 import argparse
+import os
 import pathlib
+import signal
 import subprocess
 import sys
 import time
@@ -29,6 +32,24 @@ AGY_MODEL, AGY_EFFORT = "gemini-4-neon", "xhigh"
 # of restarts). 90KB avoids the restarts; the print timeout turns a restart loop into a fast "didn't run".
 AGY_MAX_BYTES = 90_000
 AGY_PRINT_TIMEOUT = "20m"
+# WHY: a hung CLI used to hold its lane until someone noticed. The longest finished runs on record (12-08, about
+# 260 runs) were codex 19 min, grok 35 min, agy 20 min (its own print timeout); these leave room above them.
+WALL_S = {"codex": 45 * 60, "grok": 60 * 60, "agy": 40 * 60}
+EXIT_TIMEOUT = 124
+
+
+def _run(argv, wall_s, log_path, **kw):
+    """Run argv in its own process group; past wall_s kill the group and return EXIT_TIMEOUT."""
+    p = subprocess.Popen(argv, start_new_session=True, **kw)
+    try:
+        return p.wait(timeout=wall_s)
+    except subprocess.TimeoutExpired:
+        # INVARIANT: the group, not the pid: the CLIs start workers that would keep running and writing.
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        with open(log_path, "a") as log:
+            log.write(f"\nrun_external: killed after {wall_s}s (wall clock)\n")
+        return EXIT_TIMEOUT
 
 
 def main():
@@ -38,7 +59,9 @@ def main():
     ap.add_argument("--snapshot", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--root", default=None, help="cwd for codex (repo root); default: snapshot's parent repo cwd")
+    ap.add_argument("--timeout", type=int, default=None, help="wall clock in seconds; default per lane (see Exit)")
     a = ap.parse_args()
+    wall = a.timeout or WALL_S[a.lane]
     # INVARIANT: resolve before any CLI runs — grok gets cwd=snapshot and codex cwd=--root, so a
     # caller-relative path handed over as-is points inside that cwd ("Failed to read 'tmp/…'").
     packet, snap, out = (pathlib.Path(p).resolve() for p in (a.packet, a.snapshot, a.out))
@@ -55,14 +78,14 @@ def main():
         # WHY: codex writes -o only on success, so pointing it at <out> let the previous round's
         # report survive a failure and be read as current.
         with open(packet) as fin, open(log_path, "w") as log:
-            r = subprocess.run(["codex", "exec", "-m", CODEX_MODEL, "-c", 'sandbox_mode="read-only"',
-                                "-c", f"model_reasoning_effort={CODEX_EFFORT}", "-C", str(snap),
-                                "--skip-git-repo-check", "-o", str(partial), "-"],
-                               stdin=fin, stdout=log, stderr=subprocess.STDOUT, cwd=a.root or None)
+            rc = _run(["codex", "exec", "-m", CODEX_MODEL, "-c", 'sandbox_mode="read-only"',
+                       "-c", f"model_reasoning_effort={CODEX_EFFORT}", "-C", str(snap),
+                       "--skip-git-repo-check", "-o", str(partial), "-"],
+                      wall, log_path, stdin=fin, stdout=log, stderr=subprocess.STDOUT, cwd=a.root or None)
     elif a.lane == "grok":
         with open(partial, "w") as fout, open(log_path, "w") as log:
-            r = subprocess.run(["grok", "--prompt-file", str(packet), "--verbatim", "-m", GROK_MODEL,
-                                "--output-format", "plain"], stdout=fout, stderr=log, cwd=str(snap))
+            rc = _run(["grok", "--prompt-file", str(packet), "--verbatim", "-m", GROK_MODEL,
+                       "--output-format", "plain"], wall, log_path, stdout=fout, stderr=log, cwd=str(snap))
     else:
         if size > AGY_MAX_BYTES:
             err = (f"agy packet is {size} bytes (> {AGY_MAX_BYTES}); bigger packets keep tripping the CLI's 5-min "
@@ -71,11 +94,10 @@ def main():
             print(err, file=sys.stderr)
             sys.exit(2)
         with open(partial, "w") as fout, open(log_path, "w") as log:
-            r = subprocess.run(["agy", "--model", AGY_MODEL, "--effort", AGY_EFFORT,
-                                "--print-timeout", AGY_PRINT_TIMEOUT, "--print", packet.read_text()],
-                               stdout=fout, stderr=log, cwd=str(snap))
+            rc = _run(["agy", "--model", AGY_MODEL, "--effort", AGY_EFFORT,
+                       "--print-timeout", AGY_PRINT_TIMEOUT, "--print", packet.read_text()],
+                      wall, log_path, stdout=fout, stderr=log, cwd=str(snap))
     secs = int(time.time() - t0)
-    rc = r.returncode
     # INVARIANT: agy's print timeout exits 0 and leaves the partial answer on stdout (marker on stderr only);
     # without this a cut-off report would be promoted as complete. 124 = timeout, like coreutils timeout.
     if a.lane == "agy" and rc == 0 and "print timeout after" in log_path.read_text(errors="replace"):

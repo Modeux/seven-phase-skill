@@ -7,7 +7,12 @@ maxTurns: 200
 # WHY: allowlist instead of inheriting every tool — inheriting put ~97k tokens of tool definitions
 # (figma/idea/angular-cli MCP, Artifact, DesignSync…) in every call (first call ~120k vs ~23k for
 # allowlisted agents). List = what 52 past runs actually called; playwright stays for UI findings.
-tools: Read, Write, Edit, Bash, Grep, Glob, WebFetch, mcp__plugin_playwright_playwright
+# WHY: 5 of the plugin's browser tools, by name, not the whole server: of 164 runs (12-01–12-08) 8 opened a
+# browser and called only these (run_code_unsafe 66, navigate／evaluate／close 10 each, resize 2);
+# browser_run_code_unsafe does the rest. Naming the server put every tool's definition in each turn.
+# INVARIANT: an allowlist drops what it does not name; a plugin update that renames one of these silently
+# removes it, so re-check the names after updating the playwright plugin.
+tools: Read, Write, Edit, Bash, Grep, Glob, WebFetch, mcp__plugin_playwright_playwright__browser_run_code_unsafe, mcp__plugin_playwright_playwright__browser_navigate, mcp__plugin_playwright_playwright__browser_evaluate, mcp__plugin_playwright_playwright__browser_resize, mcp__plugin_playwright_playwright__browser_close
 ---
 
 

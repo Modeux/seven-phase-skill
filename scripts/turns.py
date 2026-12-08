@@ -10,8 +10,9 @@ repeated reads — main sessions and subagents, last N days, main checkout + wor
 
 Columns: API messages, $ (API-price equivalent; 1h writes at 2×), context median／p90, tool calls per
 message, share of messages with exactly one call, "batch%" = single read-only calls (Read／Grep／Glob／
-LSP) that directly follow another single read-only call (an upper bound on turns a batch would remove;
-a Bash `sed -n` read does not count), repeated Reads of the same file+range inside one cache epoch (no
+LSP, and a Bash command led by cat／head／tail／sed -n／wc／grep／rg／find／ls／git log|show|diff|status… that
+writes nothing) that directly follow another single read-only call (an upper bound on turns a batch would
+remove), repeated Reads of the same file+range inside one cache epoch (no
 compaction between), model-side stalls (tool_result → next message ≥10 min: nothing ran, nobody was
 asked), tool-side stalls (tool_use → tool_result ≥10 min: AskUserQuestion open, hung command), and
 cold rewrites (a message whose cache write is ≥50k tokens and ≥50% of its context) by cause: owner
@@ -20,7 +21,8 @@ edit). TTL is read per message: the main session writes 1h caches, every subagen
 "srch" = median searches per run (Grep／Glob calls and Bash commands led by grep／rg／find／ls／fd／tree／
 git grep／git ls-files／graphify query|affected|path|explain — the same regex as the 12-02 method audit);
 "ctx@ed" = median context of the message holding a run's first Edit／Write／MultiEdit／NotebookEdit (runs
-that never edit are left out; "ed" = how many did).
+that never edit are left out; "ed" = how many did). Under the table: tool_use → tool_result medians for Read／
+Bash／Edit over every group, hook time included.
 
 Reading it: cost ≈ turns × context, so the lever is fewer messages or a smaller context, not tool
 latency (Read 0.07 s, hooks ≤1 s). A tool_use line's timestamp is when the model started streaming
@@ -40,7 +42,23 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from _usage import PRICES, CACHE_1H_MULT, agent_files, project_dirs, split_tokens  # noqa: E402
 
-READ_ONLY = {"Read", "Grep", "Glob", "LSP"}
+READ_ONLY = {"Read", "Grep", "Glob", "LSP", "Bash:ro"}
+# WHY: on macOS Claude Code leaves Grep and Glob out of any agent that has Bash, so those agents read and search
+# through Bash; counting only the dedicated tools put their batch% near zero whatever they did.
+RO_BASH = re.compile(r"^(cd [^;&]+(&&|;) *)?(cat|head|tail|sed -n|wc|grep|rg|find|ls|fd|tree|stat|"
+                     r"git (log|show|diff|status|grep|ls-files|blame|rev-parse)|graphify (query|affected|path|explain))\b")
+RO_BASH_QUIET = re.compile(r"[12]?>\s*/dev/null|2>&1")
+RO_BASH_WRITES = re.compile(r">|\btee\b|\bsed -i\b|\brm\b|\bmv\b|\bcp\b|\bmkdir\b|\btouch\b|\bchmod\b|-exec\b|-delete\b")
+
+
+def tool_label(block):
+    """The tool's name, or "Bash:ro" for a Bash command that only reads."""
+    name = block.get("name") or "?"
+    if name == "Bash":
+        cmd = ((block.get("input") or {}).get("command") or "").lstrip()
+        if RO_BASH.search(cmd) and not RO_BASH_WRITES.search(RO_BASH_QUIET.sub("", cmd)):
+            return "Bash:ro"
+    return name
 EDITS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 # INVARIANT: same pattern as the 12-02 method audit (`retros/2026-12-02-measure/method-audit-scripts/audit_tl.py`
 # SEARCH), so "srch" stays comparable with the retro's 18.6%-of-steps baseline; change both or neither.
@@ -88,6 +106,7 @@ class Group:
         self.searches = []
         self.unpriced_models = set()
         self.first_edit_ctx = []
+        self.latency = collections.defaultdict(list)
 
 
 def is_search(name, inp):
@@ -185,7 +204,7 @@ def scan(path, label, g, since):
                 old = tok_by_id.get(mid)
                 tok_by_id[mid] = list(tokens) if old is None else [max(a, b) for a, b in zip(old, tokens)]
                 if isinstance(m.get("content"), list):
-                    tools_by_id[mid].extend(b.get("name") or "?" for b in m["content"] if b.get("type") == "tool_use")
+                    tools_by_id[mid].extend(tool_label(b) for b in m["content"] if b.get("type") == "tool_use")
     for e in events:
         t = ts(e["timestamp"])
         typ = e.get("type")
@@ -250,6 +269,8 @@ def scan(path, label, g, since):
                         st = pending.pop(b.get("tool_use_id"), None)
                         if st is not None:
                             d = t - st[0]
+                            if t >= since:
+                                g.latency[st[1]].append(d)
                             max_tool_wait = max(max_tool_wait, d)
                             if d >= STALL and t >= since:
                                 g.tool_stalls.append((d, label, st[1]))
@@ -320,6 +341,9 @@ def main():
     um = sorted(set().union(*(g.unpriced_models for g in groups.values())))
     print(f"total ${tot:.0f}; unpriced msgs {sum(g.unpriced for g in groups.values())}"
           + (f" (counted $0: {', '.join(um)})" if um else ""))
+    lat = {n: [d for g in groups.values() for d in g.latency.get(n, [])] for n in ("Read", "Bash", "Edit")}
+    print("tool_use→tool_result median (hooks included): " + "  ".join(
+        f"{n} {med(v)*1000:.0f} ms (n={len(v)})" for n, v in lat.items() if v))
     gm = groups.get("main")
     if gm and gm.msgs:
         print("\nmain $ by context bucket: " + "  ".join(f"{k} ${v:.0f} ({v/gm.cost*100:.0f}%)" for k, v in

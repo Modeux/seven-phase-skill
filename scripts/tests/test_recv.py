@@ -712,10 +712,14 @@ class KnownRedPinTest(Base):
         for root in (self.main, self.snap, self.slice):
             self.write(root, self.LIST, text)
 
+    # WHY: adding names is a floor finding now; --allow-floor gets these past it to show that even an approved list
+    # edit does not excuse the slice's own red: the pin stays, only an explicit --known-red changes the baseline.
+    ALLOW = ("--allow-floor", "test: reach the gate")
+
     def test_list_added_by_the_slice_does_not_excuse_its_red(self):
         self.change(self.LIST, self.NAMES)
         before = self.main_state()
-        r = self.apply(gates=(self.INTEG,))
+        r = self.apply(*self.ALLOW, gates=(self.INTEG,))
         self.assertRejected(r, "gate")
         self.assertIn("GATE go RED ", r.stdout)
         self.assertNothingMerged(before)
@@ -724,7 +728,7 @@ class KnownRedPinTest(Base):
         self.in_baseline("TestZZFail\n")
         self.change(self.LIST, self.NAMES)
         before = self.main_state()
-        r = self.apply(gates=(self.INTEG,))
+        r = self.apply(*self.ALLOW, gates=(self.INTEG,))
         self.assertRejected(r, "gate")
         self.assertIn("TestZZSub/bad_one", r.stdout)
         self.assertNothingMerged(before)
@@ -747,7 +751,7 @@ class KnownRedPinTest(Base):
         known = self.tmp / "known.txt"
         known.write_text(self.NAMES, encoding="utf-8")
         self.change(self.LIST, "TestZZFail\n")
-        r = self.recv(gates=(f"{self.INTEG} --known-red {shlex.quote(str(known))}",))
+        r = self.recv(*self.ALLOW, gates=(f"{self.INTEG} --known-red {shlex.quote(str(known))}",))
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn(str(known), r.stdout)
 
@@ -1568,7 +1572,8 @@ class CoverageRulesTest(Base):
                      "backend-golang/internal/empty/notes.txt", "backend-golang/known-red-integration.txt"):
             with self.subTest(path=path):
                 self.reset_slice()
-                self.change(path, "changed\n")
+                # WHY: a comment, so the known-red list is not a floor finding; this test is about coverage rules.
+                self.change(path, "# changed\n")
                 r = self.recv(scope=(path,))
                 self.assertEqual(r.returncode, 0, r.stdout)
                 self.assertRegex(r.stdout, rf"無閘規則.*{re.escape(path)}")
@@ -1790,6 +1795,145 @@ class TestWashingTest(Base):
     def test_no_changed_test_file_is_said_out_loud(self):
         self.change()
         self.assertIn("改到的測試檔 0", self.recv().stdout)
+
+
+CHECK_FILE = "angular-workspace/scripts/check-zz.mjs"
+CHECK_OK = "process.exit(0);\n"
+CHECK_RED = "console.error('zz drift'); process.exit(1);\n"
+FE_GATE = "fe --project frontend"
+
+
+@unittest.skipUnless(shutil.which("node"), "fe-checks runs the real node")
+class FeChecksAutoGateTest(Base):
+    """The frontend checks used to run only in `pnpm test`; every slice touching angular-workspace/ now meets them."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake(go=go_replay("go_green"), npx=text_replay("fe_green"))
+
+    def test_a_frontend_change_runs_the_checks_before_the_named_gates(self):
+        self.in_all_trees(CHECK_FILE, CHECK_OK)
+        self.change(FE_FILE, "// changed\n")
+        r = self.recv(gates=(FE_GATE,))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("gates=2", r.first)
+        self.assertIn("自動 fe-checks --baseline-tree", r.stdout)
+
+    def test_a_backend_only_change_does_not_run_them(self):
+        self.in_all_trees(CHECK_FILE, CHECK_RED)
+        self.change()
+        r = self.recv()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("fe-checks", r.stdout)
+
+    def test_a_red_the_slice_adds_is_refused_before_the_named_gates_run(self):
+        self.in_all_trees(CHECK_FILE, CHECK_OK)
+        self.change(FE_FILE, "// changed\n")
+        self.change(CHECK_FILE, CHECK_RED)
+        before = self.main_state()
+        r = self.recv(gates=(FE_GATE,))
+        self.assertRejected(r, "gate")
+        self.assertIn("check-zz.mjs", r.stdout)
+        self.assertEqual(self.calls("npx"), [])
+        self.assertNothingMerged(before)
+
+    def test_a_red_already_in_the_snapshot_passes_as_red_known(self):
+        self.in_all_trees(CHECK_FILE, CHECK_RED)
+        self.change(FE_FILE, "// changed\n")
+        r = self.recv(gates=(FE_GATE,))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("RED-KNOWN 放行（快照上本來就紅）", self.detail())
+        self.assertFalse(os.path.lexists(self.snap / "angular-workspace/node_modules/.keep-snap-clean"))
+
+    def test_without_any_check_script_it_says_so_instead_of_passing_silently(self):
+        self.change(FE_FILE, "// changed\n")
+        r = self.recv(gates=(FE_GATE,))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("前端檢查沒跑", r.stdout)
+
+
+A11Y_LIST = """const ALLOWLIST = {
+  trapDisabled: [
+    {
+      file: 'projects/frontend/src/app/a.html',
+      count: 3,
+      reason: 'debt',
+    },
+  ],
+  ring: [],
+};
+"""
+
+
+class FloorTest(Base):
+    """12-07 B: a slice may not lower a gate's floor by itself."""
+    LIST = "angular-workspace/known-red-frontend.txt"
+
+    def setUp(self):
+        super().setUp()
+        self.in_all_trees(CHECK_FILE, A11Y_LIST)
+        self.in_all_trees(self.LIST, "# known\nprojects/frontend/src/app/x.spec.ts > old\n")
+
+    def reset_slice(self):
+        # WHY: the base reset also cleans the untracked baseline files written above; put them back.
+        super().reset_slice()
+        self.write(self.slice, CHECK_FILE, A11Y_LIST)
+        self.write(self.slice, self.LIST, "# known\nprojects/frontend/src/app/x.spec.ts > old\n")
+
+    def test_a_new_known_red_line_is_refused_in_the_dry_run_already(self):
+        self.change()
+        self.change(self.LIST, "# known\nprojects/frontend/src/app/x.spec.ts > old\nprojects/frontend/src/app/y.spec.ts > new\n")
+        r = self.dry()
+        self.assertRejected(r, "floor")
+        self.assertIn("既存紅名單新增 projects/frontend/src/app/y.spec.ts > new", r.stdout)
+        self.assertIn("--allow-floor", r.stdout)
+
+    def test_removing_a_known_red_line_or_a_comment_change_is_fine(self):
+        self.change()
+        self.change(self.LIST, "# known, trimmed\n")
+        self.assertEqual(self.dry().returncode, 0)
+
+    def test_a_raised_count_or_a_new_entry_under_an_existing_rule_is_refused(self):
+        for text, what in ((A11Y_LIST.replace("count: 3", "count: 4"), "白名單放寬 ALLOWLIST.trapDisabled projects/frontend/src/app/a.html count 3→4"),
+                           (A11Y_LIST.replace("  ring: [],", "  ring: [{ file: 'projects/frontend/src/app/b.html', count: 1, reason: 'x' }],"),
+                            "白名單新增 ALLOWLIST.ring projects/frontend/src/app/b.html")):
+            with self.subTest(what):
+                self.reset_slice()
+                self.change()
+                self.change(CHECK_FILE, text)
+                r = self.dry()
+                self.assertRejected(r, "floor")
+                self.assertIn(what, r.stdout)
+
+    def test_a_lowered_count_a_reworded_reason_or_a_new_rule_with_its_debt_is_fine(self):
+        for text in (A11Y_LIST.replace("count: 3", "count: 2"), A11Y_LIST.replace("'debt'", "'debt, see ticket'"),
+                     A11Y_LIST.replace("  ring: [],", "  ring: [],\n  newRule: [{ file: 'projects/frontend/src/app/c.html', count: 9 }],")):
+            with self.subTest(text=text):
+                self.reset_slice()
+                self.change()
+                self.change(CHECK_FILE, text)
+                self.assertEqual(self.dry().returncode, 0, self.dry().stdout)
+
+    def test_a_new_check_script_with_a_list_is_fine(self):
+        self.change()
+        self.change("angular-workspace/scripts/check-new.mjs", A11Y_LIST)
+        self.assertEqual(self.dry().returncode, 0)
+
+    def test_allow_floor_lets_it_through_and_puts_the_reason_on_record(self):
+        self.change()
+        self.change(self.LIST, "# known\nprojects/frontend/src/app/x.spec.ts > old\nprojects/frontend/src/app/y.spec.ts > new\n")
+        r = self.recv("--allow-floor", "既存：dev 上就紅，見 BACKLOG")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("--allow-floor 放行的降標", r.stdout)
+        self.assertIn("- --allow-floor 理由：既存：dev 上就紅，見 BACKLOG", self.progress.read_text(encoding="utf-8"))
+
+    def test_the_extractor_reads_inline_and_multiline_entries(self):
+        text = ("const ALLOWLIST = [\n  { file: 'a.html', kind: 'bare', count: 2, reason: X },\n  {\n    file: 'b.ts',\n"
+                "    literal: '她的',\n    reason: 'y',\n  },\n];\n")
+        entries, rules = recv._allowlist_entries(text)
+        self.assertEqual(rules, {("ALLOWLIST", "")})
+        self.assertEqual(entries[("ALLOWLIST", "", "a.html", "bare", "", "", "", "")], 2)
+        self.assertEqual(entries[("ALLOWLIST", "", "b.ts", "", "她的", "", "", "")], 1)
 
 
 @unittest.skipUnless(shutil.which("go"), "needs the real go tool")

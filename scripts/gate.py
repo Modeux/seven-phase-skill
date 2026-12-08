@@ -6,6 +6,7 @@ Usage:
                      [--overlay F] [--tags-off] [--build|--vet [--tags T]] [--max-wait S]
   python3 gate.py fe --tree T --project frontend|admin [--include PATH ...] [--timeout D]
   python3 gate.py fe-build --tree T --project frontend|admin [--timeout D]
+  python3 gate.py fe-checks --tree T [--baseline-tree B] [--timeout D]
   python3 gate.py ai --tree T --repo R [--kind pytest|ruff|mypy] [PATH ...] [--timeout D]
   python3 gate.py lint --tree T [--pkg P ...] [--concurrency 2] [--memlimit 3000MiB] [--gogc 50] [--image I]
                        [--timeout 40m] [--max-wait 1800] [--clean-docker] [--ignore-prefix tmp/ ... | --no-ignore]
@@ -21,6 +22,11 @@ go: runs in <T>/backend-golang without GOROOT. --run repeats; `|` inside one --r
     An --integ/--all run removes leftover testcontainers before it starts and after it ends, however it ends
     (line `docker: cleaned N leftover testcontainers`); its own containers count once the go test has exited.
 fe: --include accepts absolute, repo-relative or workspace-relative paths, or a glob under projects/.
+fe-checks: in <T>/angular-workspace, `node scripts/<f>` for every scripts/check-*.mjs, then `node --test scripts/<f>`
+    for every scripts/*.test.mjs, each its own test named by file, all of them even after a red one (default
+    --timeout 300s). With --baseline-tree B, a red item that is red in B/angular-workspace too is RED-KNOWN; only the
+    red items run there, so a green run costs nothing extra. An item B does not have is never RED-KNOWN. B without
+    node_modules borrows <T>'s through a symlink for that run and loses it after.
 ai: always a throwaway container; never host uv/pytest. --repo owns the shared Linux ai-service/.venv.
     A stopped run (timeout, signal) removes the container it started; so does a stopped lint batch.
 clean-docker: lists leftover testcontainers (dead/exited, owner gone = the go test that started them has ended, or
@@ -120,6 +126,11 @@ FE_UNHANDLED_HEAD_RE = re.compile(r"^\s*⎯+ Unhandled Errors ⎯+\s*$")
 FE_UNHANDLED_BLOCK_RE = re.compile(r"^\s*⎯+ \S.*? ⎯+\s*$")
 FE_ORIGIN_RE = re.compile(r'This error originated in "([^"]+)" test file')
 FE_UNHANDLED_LABEL = "vitest unhandled errors: "
+FE_CHECK_START_RE = re.compile(r"^=== fe-check (\S+)$")
+FE_CHECK_EXIT_RE = re.compile(r"^=== fe-check-exit (\S+) (-?\d+)$")
+FE_CHECK_TAIL = 12
+# WHY: the whole set runs in about 12 s; past 5 minutes something hangs, and the gate must end on its own.
+FE_CHECKS_WALL = "300s"
 KNOWN_UNHANDLED_RE = re.compile(r"^unhandled\s+([1-9]\d*)\s+(\S+)\s+::\s+(\S.*)$")
 COUNT_RE = re.compile(r"(\d+) (failed|passed|skipped|todo|errors?|deselected|xfailed|xpassed)\b")
 PYTEST_END_RE = re.compile(r"\bin \d+(\.\d+)?s\b|no tests ran")
@@ -185,6 +196,9 @@ def _build_parser():
         p.add_argument("--timeout")
         if name == "fe":
             p.add_argument("--include", action="append", default=[])
+    checks = mode("fe-checks")
+    checks.add_argument("--baseline-tree", dest="baseline_tree")
+    checks.add_argument("--timeout")
     ai = mode("ai")
     ai.add_argument("--repo", required=True)
     ai.add_argument("--kind", choices=("pytest", "ruff", "mypy"), default="pytest")
@@ -209,7 +223,7 @@ def _build_parser():
 def parse_args(argv):
     ns = _build_parser().parse_args(argv)
     if not ns.mode:
-        raise ToolError("missing mode: go, fe, fe-build, ai, lint or clean-docker")
+        raise ToolError("missing mode: go, fe, fe-build, fe-checks, ai, lint or clean-docker")
     return ns
 
 
@@ -522,6 +536,103 @@ def _read_clean(path):
 def _reject_npx_failure(text):
     if "could not determine executable" in text:
         raise ToolError("npx could not find ng: run `pnpm install` in angular-workspace/")
+
+
+def _ng(ws):
+    """The workspace's own ng binary, or npx when the install has none."""
+    local = os.path.join(ws, "node_modules", ".bin", "ng")
+    # WHY: npx resolves to this same file but spends about 0.45 s looking it up on every gate run.
+    return [local] if os.access(local, os.X_OK) else ["npx", "ng"]
+
+
+def fe_check_items(ws, required=True):
+    """[(name, argv)] for every scripts/check-*.mjs, then every scripts/*.test.mjs, in name order."""
+    scripts = pathlib.Path(ws, "scripts")
+    checks = sorted(p.name for p in scripts.glob("check-*.mjs") if not p.name.endswith(".test.mjs"))
+    tests = sorted(p.name for p in scripts.glob("*.test.mjs"))
+    # WHY: globbed, not read from run-pretest.mjs: a check or test someone forgot to register there still runs here.
+    items = [(n, ["node", f"scripts/{n}"]) for n in checks] + [(n, ["node", "--test", f"scripts/{n}"]) for n in tests]
+    if not items and required:
+        raise ToolError(f"{scripts} has no check-*.mjs or *.test.mjs")
+    return items
+
+
+def fe_checks_argv(items):
+    """One sh run of every item; each is framed by start and exit markers so one red item cannot hide the next."""
+    body = "".join(f"run {shlex.quote(n)} {' '.join(shlex.quote(a) for a in argv)}\n" for n, argv in items)
+    script = ('run() { n=$1; shift; printf "=== fe-check %s\\n" "$n"; "$@"; '
+              'printf "=== fe-check-exit %s %s\\n" "$n" "$?"; }\n') + body
+    return ["sh", "-c", script]
+
+
+def parse_fe_checks(path, rc, names):
+    res = Result()
+    res.text = text = _read_clean(path)
+    current, buf, exits, outputs = None, [], {}, {}
+    for line in text.splitlines():
+        m = FE_CHECK_START_RE.match(line)
+        if m:
+            current, buf = m.group(1), []
+            continue
+        m = FE_CHECK_EXIT_RE.match(line)
+        if m and m.group(1) == current:
+            exits[current], outputs[current], current = int(m.group(2)), buf, None
+            continue
+        if current is not None:
+            buf.append(line)
+    for name in names:
+        code = exits.get(name)
+        if code is None or _died_of_signal(code):
+            res.incomplete.append(f"{name}: " + ("did not finish" if code is None else f"killed (rc={code})"))
+            continue
+        res.seen_names.add(name)
+        if code == 0:
+            res.passed += 1
+            res.passed_names.add(name)
+            continue
+        res.failed += 1
+        lines = [_short(x) for x in outputs[name] if x.strip()]
+        res.failures.append({"name": name, "lines": lines[-FE_CHECK_TAIL:] or [f"exit {code} with no output"]})
+    if _died_of_signal(rc) and not res.incomplete:
+        res.incomplete.append(f"sh killed (rc={rc})")
+    return res
+
+
+def fe_checks_baseline(ns, res, out, wall):
+    """Known-red report for an fe-checks run: an item counts as existing only when it is red in --baseline-tree too."""
+    failed = [f["name"] for f in res.failures]
+    report = {"new": [], "existing": [], "absent": [], "passed": [], "unhandled": 0, "unhandled_absent": [],
+              "baseline": ns.baseline_tree}
+    base = os.path.realpath(ns.baseline_tree)
+    ws = os.path.join(base, "angular-workspace")
+    if not os.path.isdir(ws):
+        raise ToolError(f"--baseline-tree {base} has no angular-workspace/")
+    # INVARIANT: the items come from the baseline's own files. A check the slice added never runs there and stays
+    # new; asking the baseline to run it by name would fail on the missing file and file it as existing.
+    items = [x for x in fe_check_items(ws, required=False) if x[0] in failed]
+    if items:
+        nm = os.path.join(ws, "node_modules")
+        borrowed = not os.path.lexists(nm)
+        if borrowed:
+            # WHY: snapshots are git worktrees without an install; the checks import typescript and postcss. The
+            # link is gitignored and removed below, so the snapshot's tracked files stay as they were.
+            os.symlink(os.path.join(os.path.realpath(ns.tree), "angular-workspace", "node_modules"), nm)
+        raw = pathlib.Path(str(out) + ".baseline.raw")
+        try:
+            rc, stop = _execute(fe_checks_argv(items), ws, raw, wall)
+            base_res = parse_fe_checks(str(raw), rc, [n for n, _ in items])
+        finally:
+            if borrowed:
+                os.unlink(nm)
+        if stop or base_res.incomplete:
+            raise ToolError(f"baseline run in {base} did not finish: " + "; ".join(([stop] if stop else []) + base_res.incomplete))
+        raw.unlink()
+        red_before = {f["name"] for f in base_res.failures}
+    else:
+        red_before = set()
+    report["existing"] = [n for n in failed if n in red_before]
+    report["new"] = [n for n in failed if n not in red_before]
+    return report
 
 
 def _fe_build_errors(lines):
@@ -1265,14 +1376,20 @@ def _prepare(ns):
     if ns.mode == "fe":
         ws = _fe_workspace(ns, tree)
         includes, files = _norm_includes(ws, ns.include)
-        argv = ["npx", "ng", "test", ns.project, "--watch=false"]
+        argv = _ng(ws) + ["test", ns.project, "--watch=false"]
         for inc in includes:
             argv += ["--include", inc]
         return "fe", argv, ws, lambda p, rc: parse_fe(p, rc, files), _duration_seconds(ns.timeout)
     if ns.mode == "fe-build":
         ws = _fe_workspace(ns, tree)
-        argv = ["npx", "ng", "build", ns.project]
+        argv = _ng(ws) + ["build", ns.project]
         return "fe-build", argv, ws, lambda p, rc: parse_plain_build(p, rc, "ng"), _duration_seconds(ns.timeout)
+    if ns.mode == "fe-checks":
+        ws = _fe_workspace(ns, tree)
+        items = fe_check_items(ws)
+        names = [n for n, _ in items]
+        return ("fe-checks", fe_checks_argv(items), ws, lambda p, rc: parse_fe_checks(p, rc, names),
+                _duration_seconds(ns.timeout or FE_CHECKS_WALL))
     repo = os.path.realpath(ns.repo)
     argv = [sys.executable, str(DOCKERSLOT), "--no-sweep", "--"] + _ai_argv(ns, tree, repo)
     if ns.kind == "pytest":
@@ -1555,6 +1672,9 @@ def _run_gate(ns):
             # WHY: a narrow run never reaches most of the tree's list, so "absent" would be noise on every slice.
             if from_tree and (getattr(ns, "include", None) or (ns.mode == "go" and not ns.all)):
                 known["absent"], known["unhandled_absent"] = [], []
+        elif ns.mode == "fe-checks" and ns.baseline_tree and res.failures and not res.incomplete:
+            known = fe_checks_baseline(ns, res, out, wall)
+            res.notes.append(f"既存紅比對: {ns.baseline_tree}")
         verdict = _verdict(res, known)
 
     if own_note:

@@ -10,6 +10,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -25,6 +26,11 @@ pathlib.Path(os.environ["FAKE_CALLED"]).write_text("called")
 mode = os.environ.get("FAKE_MODE", "ok")
 report = {report!r}
 name = pathlib.Path(sys.argv[0]).name
+if mode == "hang":
+    import subprocess, time
+    child = subprocess.Popen(["sleep", "30"])
+    pathlib.Path(os.environ["FAKE_CHILD"]).write_text(str(child.pid))
+    time.sleep(30)
 if name == "codex":
     workdir = sys.argv[sys.argv.index("-C") + 1]
     if not os.path.isdir(workdir):
@@ -74,13 +80,13 @@ class RunExternalTest(unittest.TestCase):
     def tearDown(self):
         self._td.cleanup()
 
-    def run_lane(self, lane, mode="ok", relative=False, root=None):
+    def run_lane(self, lane, mode="ok", relative=False, root=None, extra=()):
         out = self.review / f"lane-{lane}.md"
         env = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}",
-                   FAKE_MODE=mode, FAKE_CALLED=str(self.called))
+                   FAKE_MODE=mode, FAKE_CALLED=str(self.called), FAKE_CHILD=str(self.tmp / "child.pid"))
         path = (lambda p: os.path.relpath(p, self.tmp)) if relative else str
         args = [sys.executable, str(SCRIPT), lane, "--packet", path(self.packet),
-                "--snapshot", path(self.snap), "--out", path(out)]
+                "--snapshot", path(self.snap), "--out", path(out), *extra]
         if root:
             args += ["--root", str(root)]
         r = subprocess.run(args, capture_output=True, text=True, env=env, timeout=60,
@@ -128,6 +134,24 @@ class RunExternalTest(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertEqual(out.read_text(), REPORT)
                 self.assertTrue(self.status(lane)["ok"])
+
+    def test_a_hung_cli_is_killed_with_everything_it_started_and_exits_124(self):
+        for lane in ("codex", "grok", "agy"):
+            with self.subTest(lane=lane):
+                child = self.tmp / "child.pid"
+                child.unlink(missing_ok=True)
+                t0 = time.monotonic()
+                r, out = self.run_lane(lane, "hang", extra=("--timeout", "2"))
+                self.assertEqual(r.returncode, 124, r.stdout + r.stderr)
+                self.assertLess(time.monotonic() - t0, 20)
+                self.assertFalse(out.exists())
+                st = self.status(lane)
+                self.assertEqual((st["rc"], st["ok"]), (124, False))
+                self.assertIn("killed after 2s", (self.review / f"ext-{lane}.log").read_text())
+                pid = int(child.read_text())
+                time.sleep(0.2)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
 
     def test_nonzero_rc_propagates_and_status_fails(self):
         for lane in ("codex", "grok", "agy"):

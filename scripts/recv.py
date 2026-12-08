@@ -8,7 +8,8 @@ Usage:
   python3 recv.py --slice S1 --tree T --snapshot SNAP --root MAIN --gate "go --pkg ./internal/x"
       [--gate "fe --project frontend"] (--scope PATH_OR_GLOB ... | --scope-file F)
       [--require FILE ...] [--allow-narrow "reason" | --allow-narrow-file F] [--allow-revert S1:path ...]
-      [--allow-root-moved "reason" | --allow-root-moved-file F] [--out-dir D] [--progress PROGRESS.md] [--no-board] [--apply]
+      [--allow-root-moved "reason" | --allow-root-moved-file F] [--allow-floor "reason" | --allow-floor-file F]
+      [--out-dir D] [--progress PROGRESS.md] [--no-board] [--apply]
 
 Without --apply it only checks what needs no execution: delivered files, scope, coverage, mutation recovery, flags
 and the merge_back dry run. No gate runs, nothing is copied, PROGRESS is not written, the board does not run.
@@ -21,6 +22,8 @@ the gates' verdict and the merge must come from the same run anyway (drift check
         A .go change also runs `go --vet --pkg ./...`, `go --vet --tags integration --pkg ./...` and, for a changed
         file behind another //go:build tag, `go --vet --tags <tag> --pkg <its package>`, before the gates named here.
         They cannot be turned off, count in gates=N and do not count as coverage.
+        A change under angular-workspace/ (other than .md) runs `fe-checks --baseline-tree <SNAP>` first the same
+        way: every check-*.mjs and *.test.mjs there, and only a red the snapshot does not have refuses.
 --scope: a path covers itself and everything below; * and ? stop at /, ** crosses it; relative to the tree.
         A pattern admitting any path of some depth or extension (**/*.go, */*/*/*) is a tool error.
 --require: relative to the tree unless absolute.
@@ -29,6 +32,7 @@ the gates' verdict and the merge must come from the same run anyway (drift check
         skips below (each is named in the output). An uncovered .go, frontend source or ai-service .py stays refused.
         `go --integ --run` is allowed next to a whole-package gate, but alone it does not cover the package.
 --allow-root-moved: lets through a --root whose HEAD differs from the snapshot's; the reason goes to the output and PROGRESS.
+--allow-floor: lets through the floor findings below; each is named, the reason goes to the output and PROGRESS.
 --out-dir: default <tree>/tmp/recv-<slice>; inside a tree it must be under that tree's tmp/.
 
 Coverage, per changed file, first match wins:
@@ -43,13 +47,19 @@ Coverage, per changed file, first match wins:
   anything else                           nothing, but named in the output for judgement
 A test file gaining a t.Skip, .skip(, .only(, xit(, xdescribe(, pytest.mark.skip, pytest.skip( or xfail line is refused too.
 
+Floor (refused unless --allow-floor): a known-red list (known-red-frontend.txt, known-red-admin.txt,
+known-red-integration.txt, known-red-golint.txt) gaining an entry; in an existing angular-workspace/scripts/check-*.mjs,
+a column-0 `const *ALLOWLIST* =` literal gaining an entry under a rule it already had, or an entry's `count:` going up.
+An entry is an object with `file:`, keyed by its list, rule (`  name: [` above it), file and kind/literal/snippet/
+selector/rule fields. A new check file or a new rule may list its day-one debt; lowering or removing is always fine.
+
 Named for judgement and never cut from stdout: files no rule covers, changed test files, what --allow-narrow released,
 files only another platform compiles, and `這包沒有測試跑到：X` for a changed package where no go gate ran a test (a hint,
 not a refusal: packages without tests exist).
 
-Steps, stopping at the first failure (a dry run stops after coverage):
+Steps, stopping at the first failure (a dry run stops after floor):
   preflight (no unrecovered mutate.py on the tree: `mutate.py --tree T --recover`; no skip-worktree or assume-unchanged
-  flag; --root at the snapshot's HEAD), require, preflight (merge_back dry run), scope, coverage,
+  flag; --root at the snapshot's HEAD), require, preflight (merge_back dry run), scope, coverage, floor,
   gate (--apply only; only GREEN and RED-KNOWN pass), drift (file list and sha equal before and after the gates),
   merge (exactly the list the drift check passed), verify (main sha equals what the gates ran), progress, board.
 
@@ -83,7 +93,7 @@ BOARD_TIMEOUT_S = 180
 
 PASSING_VERDICTS = ("GREEN", "RED-KNOWN")
 RECV_OWNED_FLAGS = ("--tree", "--out", "--expect")
-GATE_MODES = ("go", "fe", "fe-build", "ai")
+GATE_MODES = ("go", "fe", "fe-build", "fe-checks", "ai")
 SLICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 INTEG_TAG_RE = re.compile(r"(?m)^//go:build .*(?<!!)\bintegration\b")
 GO_BUILD_LINE_RE = re.compile(r"^//go:build\s+(.*)$")
@@ -114,6 +124,18 @@ KNOWN_RED_FILE = "backend-golang/known-red-integration.txt"
 FE_WORKSPACE_FILE_RE = re.compile(r"^angular-workspace/(package\.json|pnpm-lock\.yaml|angular\.json|tsconfig[^/]*\.json)$")
 FE_PROJECTS = ("frontend", "admin")
 TEST_FILE_RE = re.compile(r"(_test\.go|\.spec\.ts|(^|/)test_[^/]*\.py|_test\.py)$")
+# INVARIANT: every list a gate reads to call a red acceptable; gate.py names the same files (_tree_known_red, GOLINT_KNOWN).
+FLOOR_LIST_FILES = ("angular-workspace/known-red-frontend.txt", "angular-workspace/known-red-admin.txt",
+                    KNOWN_RED_FILE, f"backend-golang/{gate.GOLINT_KNOWN}")
+ALLOWLIST_FILE_RE = re.compile(r"^angular-workspace/scripts/check-[^/]*\.mjs$")
+ALLOWLIST_START_RE = re.compile(r"^const ([A-Z_]*ALLOWLIST[A-Z_]*)\s*=\s*[\[{]")
+# WHY: the allowlist literals are written with their closing bracket at column 0 and nothing else is.
+ALLOWLIST_END_RE = re.compile(r"^[\]}]")
+ALLOWLIST_CATEGORY_RE = re.compile(r"(?m)^  (\w+):\s*\[")
+ALLOWLIST_FILE_FIELD_RE = re.compile(r"\bfile:\s*'((?:[^'\\]|\\.)*)'")
+ALLOWLIST_KEY_FIELDS = ("kind", "literal", "snippet", "selector", "rule")
+ALLOWLIST_FIELD_RES = {k: re.compile(rf"\b{k}:\s*'((?:[^'\\]|\\.)*)'") for k in ALLOWLIST_KEY_FIELDS}
+ALLOWLIST_COUNT_RE = re.compile(r"\bcount:\s*(\d+)")
 # WHY: any receiver for .Skip( because `tt.Skip` and `s.T().Skip` skip as well; \b so that exit( is no xit(.
 NEW_SKIP_RE = re.compile(r"\.Skip(?:f|Now)?\(|\.skip(?:If)?\(|\.only\(|\bxit\(|\bxdescribe\(|\bpytest\.mark\.skip|"
                          r"\bpytest\.skip\(|\bpytest\.(?:mark\.)?xfail")
@@ -161,6 +183,7 @@ class Run:
         self.tests_run = {}
         self.narrow_reason = None
         self.root_moved_reason = None
+        self.floor_reason = None
         self.detail = []
         self.skeleton = None
 
@@ -182,6 +205,8 @@ def _build_parser():
     ap.add_argument("--allow-narrow-file")
     ap.add_argument("--allow-root-moved")
     ap.add_argument("--allow-root-moved-file")
+    ap.add_argument("--allow-floor")
+    ap.add_argument("--allow-floor-file")
     ap.add_argument("--allow-revert", action="append", default=[])
     ap.add_argument("--out-dir")
     ap.add_argument("--progress")
@@ -405,6 +430,7 @@ def parse_cli(argv, r):
             raise ToolError(f"--allow-revert {spec}: must be {a.slice}:PATH")
     a.narrow_reason = _load_reason("--allow-narrow", a.allow_narrow, a.allow_narrow_file)
     a.root_moved_reason = _load_reason("--allow-root-moved", a.allow_root_moved, a.allow_root_moved_file)
+    a.floor_reason = r.floor_reason = _load_reason("--allow-floor", a.allow_floor, a.allow_floor_file)
     a.scopes = _load_scopes(a)
     if not a.gate:
         raise ToolError("--gate is required")
@@ -615,6 +641,94 @@ def check_coverage(a, r):
         r.hints.append("整合測試檔沒有 --integ 閘跑到: " + ", ".join(integ_uncovered))
 
 
+def _read_rel(root, path):
+    try:
+        return pathlib.Path(root, path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _list_additions(old_text, new_text):
+    """Entries the new known-red list has more often than the old one; comments and blank lines are not entries."""
+    def entries(text):
+        return collections.Counter(x.strip() for x in (text or "").splitlines() if x.strip() and not x.lstrip().startswith("#"))
+    old, new = entries(old_text), entries(new_text)
+    return [e for e, n in new.items() for _ in range(n - old[e])]
+
+
+def _allowlist_entries(text):
+    """({(list, category, file, key fields...): count}, {(list, category)}) for every column-0
+    `const *ALLOWLIST* = [ or {` literal.
+
+    An entry is one object holding `file:`; count is its `count:` (1 without one). A dict-shaped list files entries
+    under the nearest `  name: [` above them. The second set names every rule the text has, empty ones included."""
+    entries, rules = collections.Counter(), set()
+    lines = (text or "").splitlines()
+    i = 0
+    while i < len(lines):
+        m = ALLOWLIST_START_RE.match(lines[i])
+        i += 1
+        if not m:
+            continue
+        body = []
+        while i < len(lines) and not ALLOWLIST_END_RE.match(lines[i]):
+            body.append(lines[i])
+            i += 1
+        body = "\n".join(body)
+        cats = [(c.start(), c.group(1)) for c in ALLOWLIST_CATEGORY_RE.finditer(body)]
+        rules.update({(m.group(1), name) for _, name in cats} or {(m.group(1), "")})
+        files = list(ALLOWLIST_FILE_FIELD_RE.finditer(body))
+        starts = [max(body.rfind("{", 0, f.start()), 0) for f in files]
+        for k, f in enumerate(files):
+            chunk = body[starts[k]:starts[k + 1] if k + 1 < len(files) else len(body)]
+            category = next((name for pos, name in reversed(cats) if pos < f.start()), "")
+            fields = tuple((x.group(1) if x else "") for x in (ALLOWLIST_FIELD_RES[n].search(chunk) for n in ALLOWLIST_KEY_FIELDS))
+            count = ALLOWLIST_COUNT_RE.search(chunk)
+            entries[(m.group(1), category, f.group(1)) + fields] += int(count.group(1)) if count else 1
+    return entries, rules
+
+
+def _allowlist_label(key):
+    name, category, path = key[:3]
+    extra = " ".join(f"{n}={v!r}" for n, v in zip(ALLOWLIST_KEY_FIELDS, key[3:]) if v)
+    return " ".join(x for x in (f"{name}{'.' + category if category else ''}", path, extra) if x)
+
+
+def floor_violations(a, r):
+    """`path: what` for every way the slice lowers a gate's floor by itself."""
+    found = []
+    for p in r.changed:
+        if p in FLOOR_LIST_FILES:
+            found += [f"{p}: 既存紅名單新增 {e}" for e in _list_additions(_read_rel(a.snapshot, p), _read_rel(a.tree, p))]
+        elif ALLOWLIST_FILE_RE.match(p):
+            old_text = _read_rel(a.snapshot, p)
+            if old_text is None:
+                continue
+            (old, old_rules), (new, _) = _allowlist_entries(old_text), _allowlist_entries(_read_rel(a.tree, p))
+            for key, n in new.items():
+                # WHY: a new check or a new rule raises the floor even with the debt it found listed on day one;
+                # only an existing rule can be loosened. Measured on the a11y list since 11-01: all 86 added
+                # entries came with new rules, and the three loosenings were raised counts.
+                if key[:2] not in old_rules:
+                    continue
+                if key not in old:
+                    found.append(f"{p}: 白名單新增 {_allowlist_label(key)}")
+                elif n > old[key]:
+                    found.append(f"{p}: 白名單放寬 {_allowlist_label(key)} count {old[key]}→{n}")
+    return found
+
+
+def check_floor(a, r):
+    found = floor_violations(a, r)
+    if not found:
+        return
+    if a.floor_reason is None:
+        # WHY: an allowlist entry or known-red line silences a gate for every later slice, and an agent adds one
+        # to get its own delivery through; whether the exception is right is the main session's call, on record.
+        raise Rejected("floor", found + ['主 session 判斷該放行：--allow-floor "<理由>"（理由寫進 PROGRESS）'])
+    r.must_show.append("--allow-floor 放行的降標: " + "; ".join(found))
+
+
 def _build_constraint_tags(tree, path):
     """Tags a file's //go:build line asks for, negated ones left out; [] without a constraint before the package clause."""
     try:
@@ -638,12 +752,29 @@ def _platform_only(path, tags):
     return bool(GOOS.union(GOARCH).intersection(tags)) or bool(suffix and suffix[-1] in GOOS.union(GOARCH))
 
 
+def _fe_checks_gate(a, r):
+    """The fe-checks gate for a change under angular-workspace/, or None."""
+    if not any(p.startswith("angular-workspace/") and not NO_GATE_NEEDED_RE.search(p) for p in r.changed):
+        return None
+    scripts = pathlib.Path(a.tree, "angular-workspace", "scripts")
+    if not any(scripts.glob("check-*.mjs")) and not any(scripts.glob("*.test.mjs")):
+        r.must_show.append("angular-workspace/scripts 沒有 check-*.mjs 或 *.test.mjs：前端檢查沒跑")
+        return None
+    # WHY: these checks used to run only in `pnpm test`, which a slice never runs; measured against the snapshot so a
+    # red the slice did not cause (a tree behind dev) passes and only a red the slice adds is refused.
+    return f"fe-checks --baseline-tree {shlex.quote(a.snapshot)}"
+
+
 def auto_gates(a, r):
-    """F3 and F15: the compile checks no caller can forget: dependents of the change, and files behind build tags."""
+    """F3 and F15: the compile checks no caller can forget: dependents of the change, and files behind build tags.
+    Also the frontend checks for any change under angular-workspace/."""
+    raws = [x for x in (_fe_checks_gate(a, r),) if x]
     go_files = [p for p in r.changed if _is_backend_go(p)]
-    if not go_files:
+    if not go_files and not raws:
         return []
-    raws, platform_only = ["go --vet --pkg ./...", "go --vet --tags integration --pkg ./..."], []
+    if go_files:
+        raws += ["go --vet --pkg ./...", "go --vet --tags integration --pkg ./..."]
+    platform_only = []
     for p in go_files:
         if any(GO_IGNORED_DIR_RE.match(x) for x in p.split("/")[1:-1]):
             continue
@@ -699,7 +830,8 @@ def run_gates(specs, r):
                            code=gate.EXIT_SLOT if verdict == "SLOT-TIMEOUT" else 1)
         if verdict == "RED-KNOWN":
             known = summary["failed"] + [f"unhandled {summary['known_red']['unhandled']}"] * bool(summary["known_red"]["unhandled"])
-            r.hints.append(f"RED-KNOWN 放行（名單 {summary['known_red_file']} 要有出處）: {spec.raw}: " + ", ".join(known))
+            source = "快照上本來就紅" if summary["mode"] == "fe-checks" else f"名單 {summary['known_red_file']} 要有出處"
+            r.hints.append(f"RED-KNOWN 放行（{source}）: {spec.raw}: " + ", ".join(known))
 
 
 def note_untested_packages(r):
@@ -758,6 +890,8 @@ def _skeleton(r):
         lines.append(f"- --allow-narrow 理由：{r.narrow_reason}")
     if r.root_moved_reason is not None:
         lines.append(f"- --allow-root-moved 理由：{r.root_moved_reason}")
+    if r.floor_reason is not None:
+        lines.append(f"- --allow-floor 理由：{r.floor_reason}")
     lines.append(f"- 輸出：{r.out}")
     lines += [f"- 提示：{x}" for x in r.must_show + r.hints]
     lines += ["", "待主 session 判斷（留空＝還沒判斷）：", ""]
@@ -796,6 +930,7 @@ def receive(a, r):
     before = preflight(a, r)
     check_scope(a, r)
     check_coverage(a, r)
+    check_floor(a, r)
     specs = auto_gates(a, r) + a.gates
     if not a.apply:
         r.gate_lines = [f"未跑（預演）: {s.raw}" for s in specs]
@@ -849,6 +984,8 @@ def render(r):
         head.append("--allow-narrow 理由：" + " ".join(r.narrow_reason.split("\n")))
     if r.root_moved_reason is not None:
         head.append("--allow-root-moved 理由：" + " ".join(r.root_moved_reason.split("\n")))
+    if r.floor_reason is not None:
+        head.append("--allow-floor 理由：" + " ".join(r.floor_reason.split("\n")))
     judged = passed or r.status.startswith("MERGED-BUT-FAILED")
     if judged:
         judge = ["待主 session 判斷（未做）: " + "、".join(JUDGE_LABELS)]

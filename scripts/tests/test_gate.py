@@ -1611,5 +1611,101 @@ class AwaitTest(Harness):
         self.assertTrue(text.startswith("GATE AWAIT-ENDED"), text)
 
 
+CHECK_GREEN = "console.log('ok');\n"
+CHECK_RED = "console.error('drift: site gone'); process.exit(1);\n"
+NODE_TEST_GREEN = "import test from 'node:test';\ntest('fine', () => {});\n"
+
+
+@unittest.skipUnless(shutil.which("node"), "fe-checks runs the real node")
+class FeChecksTest(Harness):
+    def scripts(self, tree, **files):
+        d = tree / "angular-workspace" / "scripts"
+        d.mkdir(parents=True, exist_ok=True)
+        for name, text in files.items():
+            (d / name.replace("_", "-")).write_text(text, encoding="utf-8")
+
+    def checks(self, *args):
+        return self.gate("fe-checks", "--tree", self.tree, *args)
+
+    def test_every_check_and_test_runs_even_after_a_red_one(self):
+        self.scripts(self.tree, **{"check_a.mjs": CHECK_RED, "check_b.mjs": CHECK_GREEN,
+                                   "orphan.test.mjs": NODE_TEST_GREEN})
+        r = self.checks()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertRegex(r.first, r"^GATE fe-checks RED pass=2 fail=1 ")
+        s = self.summary_of(r)
+        self.assertEqual(s["failed"], ["check-a.mjs"])
+        self.assertIn("drift: site gone", s["failures"][0]["lines"][-1])
+
+    def test_all_green_counts_each_file(self):
+        self.scripts(self.tree, **{"check_a.mjs": CHECK_GREEN, "x.test.mjs": NODE_TEST_GREEN})
+        r = self.checks()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.first, r"^GATE fe-checks GREEN pass=2 fail=0 ")
+
+    def test_no_scripts_is_a_tool_error(self):
+        r = self.checks()
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+    def test_red_in_the_baseline_too_is_red_known(self):
+        base = self.tmp / "base"
+        self.scripts(self.tree, **{"check_a.mjs": CHECK_RED, "check_b.mjs": CHECK_GREEN})
+        self.scripts(base, **{"check_a.mjs": CHECK_RED, "check_b.mjs": CHECK_GREEN})
+        r = self.checks("--baseline-tree", base)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.first, r"^GATE fe-checks RED-KNOWN ")
+        self.assertEqual(self.summary_of(r)["known_red"]["existing"], ["check-a.mjs"])
+
+    def test_red_only_after_the_slice_is_new(self):
+        base = self.tmp / "base"
+        self.scripts(self.tree, **{"check_a.mjs": CHECK_RED})
+        self.scripts(base, **{"check_a.mjs": CHECK_GREEN})
+        r = self.checks("--baseline-tree", base)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.summary_of(r)["known_red"]["new"], ["check-a.mjs"])
+        self.assertIn("新增紅", r.stdout)
+
+    def test_a_check_the_baseline_lacks_is_new_even_though_running_it_there_fails(self):
+        base = self.tmp / "base"
+        self.scripts(self.tree, **{"check_new.mjs": CHECK_RED, "check_b.mjs": CHECK_GREEN})
+        self.scripts(base, **{"check_b.mjs": CHECK_GREEN})
+        r = self.checks("--baseline-tree", base)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.summary_of(r)["known_red"]["new"], ["check-new.mjs"])
+
+    def test_a_baseline_without_any_check_files_every_red_as_new(self):
+        base = self.tmp / "base"
+        (base / "angular-workspace").mkdir(parents=True)
+        self.scripts(self.tree, **{"check_first.mjs": CHECK_RED})
+        r = self.checks("--baseline-tree", base)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.summary_of(r)["known_red"]["new"], ["check-first.mjs"])
+
+    def test_baseline_without_an_install_borrows_node_modules_and_gives_it_back(self):
+        base = self.tmp / "base"
+        pkg = self.tree / "angular-workspace/node_modules/probe-pkg"
+        pkg.mkdir(parents=True)
+        (pkg / "package.json").write_text('{"name":"probe-pkg","type":"module","main":"index.js"}', encoding="utf-8")
+        (pkg / "index.js").write_text("export const marker = 1;\n", encoding="utf-8")
+        self.scripts(self.tree, **{"check_a.mjs": CHECK_RED})
+        self.scripts(base, **{"check_a.mjs": "import { marker } from 'probe-pkg';\nprocess.exit(marker === 1 ? 0 : 3);\n"})
+        r = self.checks("--baseline-tree", base)
+        # WHY: green in the baseline is only reachable through the import; a failed import exits red there, which
+        # would file the tree's red as existing (RED-KNOWN) instead.
+        self.assertRegex(r.first, r"^GATE fe-checks RED ", r.stdout + r.stderr)
+        self.assertEqual(self.summary_of(r)["known_red"]["new"], ["check-a.mjs"])
+        self.assertFalse(os.path.lexists(base / "angular-workspace/node_modules"))
+
+    def test_ng_prefers_the_workspace_binary(self):
+        import gate  # the rest of this file runs gate.py as a process; this checks one helper directly
+        ws = self.tree / "angular-workspace"
+        self.assertEqual(gate._ng(str(ws)), ["npx", "ng"])
+        binp = ws / "node_modules/.bin/ng"
+        binp.parent.mkdir(parents=True)
+        binp.write_text("#!/bin/sh\n", encoding="utf-8")
+        binp.chmod(0o755)
+        self.assertEqual(gate._ng(str(ws)), [str(binp)])
+
+
 if __name__ == "__main__":
     unittest.main()
