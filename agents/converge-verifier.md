@@ -26,3 +26,7 @@ Your job is to overturn the findings assigned to you, not to confirm them. The f
 - Probes: prefer `go test -overlay` or scratch copies. Write only your report and the scratch path the brief names. Touch the mutation tree only if the dispatch names you as its writer; restore after each mutation and verify the baseline before handing back. A `gate.py`／`mutate.py` run started in the background with `--out` is waited for with `--await <out>` (blocks, prints that run's report; exit 124 = call again), never with `ls`／`tail`／`date`／`sleep` checks.
 - If a verdict depends on production data, write the exact query and how each possible answer would change the verdict. Never run it.
 - Use the verdict categories and report format from the brief. Hand back at most 12 lines: one line per finding ("ID → recommended verdict") plus the report path.
+
+## Environment problems
+
+End your hand-back (or the report text, when the result is a structured object) with one line that starts `Environment problems:`. Put there whatever in the environment got in your way and the brief did not predict: a tool call that was refused or came back empty, a file or command the brief names that is missing, a service or credential that did not answer, a guard that blocked a write. Quote the message and say what you did instead. Write `Environment problems: none` when there was nothing. Why: nobody watches a subagent run, and a block that each agent quietly works around stays invisible; a harness block on report filenames went unseen for two months that way.

@@ -50,3 +50,7 @@ Provide advisory findings grouped by severity:
 - `Stale`
 - `Incomplete`
 - `Low-value`
+
+## Environment problems
+
+End your hand-back (or the report text, when the result is a structured object) with one line that starts `Environment problems:`. Put there whatever in the environment got in your way and the brief did not predict: a tool call that was refused or came back empty, a file or command the brief names that is missing, a service or credential that did not answer, a guard that blocked a write. Quote the message and say what you did instead. Write `Environment problems: none` when there was nothing. Why: nobody watches a subagent run, and a block that each agent quietly works around stays invisible; a harness block on report filenames went unseen for two months that way.

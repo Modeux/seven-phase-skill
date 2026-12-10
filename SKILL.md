@@ -118,6 +118,7 @@ commit／push、prod 查詢、fast mode、subagent 模型、graphify 的禁令�
 - **主 session 的模型與等待**：Fable 每次呼叫約 Opus 5.5 的 3 倍，閒置失效在 700–800k context 一次 $7–10；派出一批要等 10 分鐘以上的 subagent 之前先縮 context（checkpoint ＋ `/compact` 或 `/clear`）；切模型只在 `/clear` 之後（切了就是全量重寫）；effort 在 Fable／Opus 5.5 切換不打斷快取，派工／收件／寫記錄階段可降 `high`。
 - 專案專用 agent 優先於通用 agent；語言專門 reviewer 不能用 general-purpose＋好 prompt 取代（內建清單打的是別的方向）。
 - 委派：自足任務包（目標、輸入路徑、環境規則、交付格式）；**長交付一律寫檔**，hand-back 只要 ≤12 行摘要＋檔案路徑；並行 agent 的中間檔／交付檔名帶片號或 lane 名（共用 scratchpad 會互截）。交付檔名不要用 `report`／`summary` 開頭（大小寫都算），任務書與事後叫它收尾的訊息都一樣：subagent 寫這種檔名會被 harness 擋（「Subagents should return findings as text」），全文改塞進 hand-back；用 `walk-<輪次>.md`、`<片號>-report.md`、`lane-<名>.md` 這種開頭（12-08 查：10-01 起被擋 78 次，檔名全是這兩種開頭；`walk-report.md`、`REVIEW.md` 照樣寫得進去）。
+- **交件最後一行是 `Environment problems:`**（每顆 agent 檔結尾那段）：不是 none 就當下處理（修任務書／腳本）或記進 PROGRESS「殘留」，不略過；跨任務彙總跑 `scripts/envflags.py`。為什麼：沒人看著 subagent 跑，它默默繞過的擋路主 session 看不到。
 - **任務包瘦身**：派工訊息分「必讀」與「需要時再讀」兩欄。必讀只放這片用得到的段落，從原文**逐字摘錄**進 `<片號>-brief.md` 並附出處路徑（用 `scripts/mkbrief.py`，不手抄、不每次現寫摘錄腳本），不改寫成摘要（摘要會引入錯誤，也不是證據）；全文路徑一律留在「需要時再讀」。必讀合計 ≤ 約 90KB（`wc -c`，約 3 萬 token），超過要在派工訊息寫理由。不算在內的：審查對象本身（diff、程式碼）、agent 自己決定去讀的程式碼。為什麼：subagent 的花費七成以上是每一回合重讀累積的上下文，前面多讀一段，後面每一回合都再付一次；逐字摘錄加上保留全文路徑，品質不會因此下降。
 - **>5 顆 agent 共用一份沒實測過的處方 → 先派一顆探針**。
 
@@ -128,6 +129,6 @@ commit／push、prod 查詢、fast mode、subagent 模型、graphify 的禁令�
 - 閘與收件：`gate`、`mutate`、`recv`、`dockerslot`、`dbq`、`cleanup`
 - 走一趟：`run_kit.mjs`、`walk_lib.mjs`、`walk_env.sh`
 - 看板、任務頁、驗收：`board`、`planview`、`accept`
-- 量測（檢討與調路數）：`taskcost`、`agentcost`、`laneyield`、`claudemdcost`、`wallclock`、`uilane_audit`、`turns`、`ctxio`、`tx`
+- 量測（檢討與調路數）：`taskcost`、`agentcost`、`laneyield`、`claudemdcost`、`wallclock`、`uilane_audit`、`turns`、`ctxio`、`tx`、`envflags`
 
 Bash 一律絕對路徑或 `git -C`／`go test -C`，**不要 `cd`**（工作目錄會殘留，下一個 bridge 或 pathspec 會跑錯樹）。

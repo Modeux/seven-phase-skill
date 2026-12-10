@@ -35,4 +35,5 @@
 - `turns.py`：每回合工具呼叫數、閒置空檔、冷快取重寫、重複讀取，主 session 與各種 subagent 各一列；`--agents <id1>,<id2>` 比兩次派工（派工規則的 A/B）。`srch`＝每顆搜尋次數中位、`ctx@ed`＝第一次編輯時的 context 中位（12-02 提案 3 的量尺；基線 tdd-guide 12 次、174k）。
 - `selfcorrect.py`：主 session 的自我更正（「更正」「我前面說…錯」）幾次、其中幾次寫明前面是推測、追問提醒 hook 觸發幾次與它的字眼命中幾成 owner 訊息；「說法要穩」的驗收量尺（12-07 基線 21 天：1,340 則、12 次、0 次標推測、hook 命中 2.8%）。
 - `ctxio.py`：什麼進了 context——tool_result 字元依工具、輸出最大的 Bash 指令、Agent 交回與派工訊息的大小；看主 session 或某一種 subagent（`--agent`）。檢討時用它找該改成一行判定、讀窄一點或改成寫檔的地方。
+- `envflags.py`：subagent 交件裡 `Environment problems:` 那一行的彙總——每類 agent 幾次交件、幾成有這一行、幾次不是 none（逐條列出），沒交件就結束的幾顆（被切、被停、還在跑），以及 `at_cap`——做到該類 agent `maxTurns` 的工作段，含「被切、沒交件」與「被切、主 session 叫醒後才交件」；收件後查擋路、檢討時看哪類環境問題反覆出現、哪顆的回合上限在咬（12-10 基線：14 天 1,892 次交件 0 次有這一行；60 天 `at_cap` 12 次＝ui-lane-reviewer 8、pr-test-analyzer 4）。
 - `accept.py`：`ACCEPTANCE.md` 驗收 runner：列到期／事件／未到的列，把指令欄裡跑得動的 code span 真跑（`--run`，輸出落 `tmp/accept/<日期>/`）、對著判準印；`--slug <slug>` 代入 `<slug>`／`<任務>`／`<docs(prps) hash>` 佔位符；不可跑與「手動／問 owner」的列成「需人判」清單；有副作用的 span（`rm`、`--apply`、`--deployed`、push／commit）一律不跑。`show <slug> [<檔名>]` 從最新仍含該檔的 `docs(prps)` commit 取回已刪任務目錄的檔。判定仍由主 session 做，不改 ACCEPTANCE.md。
