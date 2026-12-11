@@ -14,6 +14,7 @@ the command ends, with one stderr line when any were; the command's own containe
 A cleanup failure never changes the exit code. --no-sweep turns this off for callers that sweep themselves (gate.py).
 Slots are flock'd files under $DOCKERSLOT_DIR (default ~/.cache/seven-phase/dockerslot); a crashed holder
 releases its slot when its process dies. Slot count: --slots, else $DOCKERSLOT_SLOTS, else 3.
+gate.py holds its frontend pools (`fe`, `fe-narrow`) in its own process through acquire() and release().
 """
 import argparse
 import fcntl
@@ -76,12 +77,18 @@ def write_holder(fd, cmd):
     os.write(fd, info.encode("utf-8"))
 
 
-def acquire(d, pool, slots, take_all, max_wait, cmd):
-    """Return the held slot fds, or None after max_wait seconds."""
+def release(fds):
+    """Give back what acquire() returned."""
+    for fd in fds:
+        os.close(fd)
+
+
+def acquire(d, pool, slots, take_all, max_wait, cmd, stop=None, announce=True):
+    """Return the held fds (release() them), or None after max_wait seconds or once stop() is true."""
     deadline = time.monotonic() + max_wait
     gate = open_lock(d / f"{pool}-all.lock")
     fds = [open_lock(d / f"{pool}-{i}.lock") for i in range(slots)]
-    announced = False
+    announced = not announce
 
     def wait_once():
         nonlocal announced
@@ -90,33 +97,39 @@ def acquire(d, pool, slots, take_all, max_wait, cmd):
             print(f"dockerslot: waiting for {'all ' if take_all else ''}{pool} slot(s); "
                   f"{len(busy)}/{slots} busy" + "".join(f"\n  {h}" for h in busy), file=sys.stderr)
             announced = True
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= deadline or (stop is not None and stop()):
             return False
         time.sleep(POLL_S)
         return True
 
+    def give_up():
+        release([gate] + fds)
+        return None
+
+    # INVARIANT: every fd opened here is either returned or closed. gate.py takes slots several times in one
+    # process, and flock is per open file: a leftover locked fd would make that process wait on itself.
     if take_all:
         # INVARIANT: the gate is taken exclusively before the slots, and single-slot callers need it
         # shared to start — so a waiting --all blocks newcomers instead of starving behind them.
         while not try_lock(gate, fcntl.LOCK_EX):
             if not wait_once():
-                return None
+                return give_up()
         for fd in fds:
             while not try_lock(fd, fcntl.LOCK_EX):
                 if not wait_once():
-                    return None
+                    return give_up()
             write_holder(fd, cmd)
-        return fds
+        return [gate] + fds
     while True:
         if try_lock(gate, fcntl.LOCK_SH):
             for fd in fds:
                 if try_lock(fd, fcntl.LOCK_EX):
-                    fcntl.flock(gate, fcntl.LOCK_UN)
                     write_holder(fd, cmd)
+                    release([gate] + [x for x in fds if x != fd])
                     return [fd]
             fcntl.flock(gate, fcntl.LOCK_UN)
         if not wait_once():
-            return None
+            return give_up()
 
 
 def sweep(moment):

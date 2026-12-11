@@ -660,6 +660,154 @@ class FeTest(Harness):
         self.assertEqual(self.gate("fe-build", "--tree", self.tree, "--project", "admin").returncode, 4)
 
 
+class FeSlotTest(Harness):
+    """Whole-project runs go one at a time; narrow runs and builds use their own small pool."""
+    SLOT = [sys.executable, str(GATE.parent / "dockerslot.py")]
+    STATUS = [sys.executable, "-c",
+              "import os, subprocess, sys\n"
+              "slot = sys.argv[1]\n"
+              "for pool, n in (('fe', '1'), ('fe-narrow', '3')):\n"
+              "    sys.stdout.write(subprocess.run([sys.executable, slot, '--pool', pool, '--slots', n, '--status'],\n"
+              "                                    capture_output=True, text=True).stdout)\n"
+              "print('workers=' + os.environ.get('VITEST_MAX_WORKERS', 'unset'))\n",
+              str(GATE.parent / "dockerslot.py")]
+
+    def setUp(self):
+        super().setUp()
+        self.env.pop("VITEST_MAX_WORKERS", None)
+
+    def during_the_run(self, *args):
+        """What the pools and the worker cap looked like from inside the ng process."""
+        self.fake(npx=dict(text_replay("fe_green"), shell=self.STATUS))
+        r = self.gate(*args, "--tree", self.tree, "--project", "frontend")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return self.calls("npx")[-1]["shell"], r
+
+    def hold(self, pool, slots, seconds):
+        holder = subprocess.Popen(self.SLOT + ["--pool", pool, "--slots", str(slots), "--", sys.executable, "-c",
+                                               f"import time; time.sleep({seconds})"], env=self.env)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        lock = self.tmp / f"slots/{pool}-0.lock"
+        deadline = time.time() + 10
+        while time.time() < deadline and not (lock.exists() and lock.read_text()):
+            time.sleep(0.05)
+        self.assertTrue(lock.exists() and lock.read_text(), "the holder never took its slot")
+        return holder
+
+    def test_whole_project_run_holds_the_only_whole_slot_and_keeps_every_worker(self):
+        seen, r = self.during_the_run("fe")
+        self.assertIn("fe: 1/1 busy", seen)
+        self.assertIn("fe-narrow: 0/3 busy", seen)
+        self.assertIn("workers=unset", seen)
+        self.assertEqual(self.summary_of(r)["slot_wait"], 0.0)
+        self.assertNotIn("fe slot:", r.stdout)
+
+    def test_include_run_holds_one_narrow_slot_with_capped_workers(self):
+        seen, r = self.during_the_run("fe", "--include", FE_SPEC)
+        self.assertIn("fe: 0/1 busy", seen)
+        self.assertIn("fe-narrow: 1/3 busy", seen)
+        self.assertIn("workers=4", seen)
+        self.assertTrue(self.summary_of(r)["cmd"].startswith("VITEST_MAX_WORKERS=4 "), self.summary_of(r)["cmd"])
+
+    def test_build_holds_one_narrow_slot_without_a_worker_cap(self):
+        self.fake(npx={"text": "", "rc": 0, "shell": self.STATUS})
+        r = self.gate("fe-build", "--tree", self.tree, "--project", "frontend")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        seen = self.calls("npx")[-1]["shell"]
+        self.assertIn("fe-narrow: 1/3 busy", seen)
+        self.assertIn("workers=unset", seen)
+
+    def test_slots_are_free_again_after_the_run(self):
+        self.during_the_run("fe")
+        self.during_the_run("fe", "--include", FE_SPEC)
+        for pool, n in (("fe", "1"), ("fe-narrow", "3")):
+            status = subprocess.run(self.SLOT + ["--pool", pool, "--slots", n, "--status"], env=self.env,
+                                    capture_output=True, text=True).stdout
+            self.assertIn(f"{pool}: 0/{n} busy", status)
+
+    def test_second_whole_run_gives_up_with_slot_timeout_and_never_starts_ng(self):
+        self.hold("fe", 1, 30)
+        self.fake(npx=text_replay("fe_green"))
+        r = self.gate("fe", "--tree", self.tree, "--project", "frontend", "--max-wait", "0.2")
+        self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
+        self.assertRegex(r.first, r"^GATE fe SLOT-TIMEOUT ")
+        self.assertEqual(self.calls("npx"), [])
+        self.assertIn("waiting for a fe slot; 1/1 busy", r.stdout)
+        self.assertIn("slot 1:", r.stdout)
+
+    def test_narrow_run_does_not_wait_for_a_whole_run(self):
+        self.hold("fe", 1, 30)
+        self.fake(npx=text_replay("fe_green"))
+        r = self.gate("fe", "--tree", self.tree, "--project", "frontend", "--include", FE_SPEC, "--max-wait", "0.2")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertLess(self.summary_of(r)["slot_wait"], 1)
+
+    def test_fourth_narrow_run_gives_up_when_all_three_slots_are_held(self):
+        holders = [subprocess.Popen(self.SLOT + ["--pool", "fe-narrow", "--slots", "3", "--", sys.executable, "-c",
+                                                 "import time; time.sleep(30)"], env=self.env) for _ in range(3)]
+        for h in holders:
+            self.addCleanup(h.wait)
+            self.addCleanup(h.kill)
+        deadline = time.time() + 10
+        locks = [self.tmp / f"slots/fe-narrow-{i}.lock" for i in range(3)]
+        while time.time() < deadline and not all(p.exists() and p.read_text() for p in locks):
+            time.sleep(0.05)
+        self.fake(npx=text_replay("fe_green"))
+        r = self.gate("fe", "--tree", self.tree, "--project", "frontend", "--include", FE_SPEC, "--max-wait", "0.2")
+        self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
+        self.assertIn("3/3 busy", r.stdout)
+        self.assertEqual(self.calls("npx"), [])
+
+    def test_queued_run_starts_when_the_slot_frees_and_the_queue_is_not_on_the_clock(self):
+        self.hold("fe", 1, 3)
+        self.fake(npx=text_replay("fe_green"))
+        # WHY --timeout 2s: shorter than the 3 s queue, so a clock that started before the slot would report INCOMPLETE.
+        r = self.gate("fe", "--tree", self.tree, "--project", "frontend", "--timeout", "2s")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.first, r"^GATE fe GREEN pass=2 ")
+        s = self.summary_of(r)
+        self.assertGreaterEqual(s["slot_wait"], 1)
+        self.assertLess(s["seconds"], s["slot_wait"])
+        self.assertRegex(r.stdout, r"(?m)^fe slot: waited \d")
+        self.assertRegex(pathlib.Path(s["out"]).read_text(encoding="utf-8"), r"(?m)^fe slot: waited \d")
+
+    def test_two_whole_runs_in_one_process_do_not_wait_on_each_other(self):
+        self.fake(npx=text_replay("fe_green"))
+        code = ("import sys, gate\n"
+                "argv = ['fe', '--tree', sys.argv[1], '--project', 'frontend', '--max-wait', '2']\n"
+                "print([gate.run_gate(argv)['verdict'] for _ in range(2)])\n")
+        r = subprocess.run([sys.executable, "-c", code, str(self.tree)], env={**self.env, "PYTHONPATH": str(GATE.parent)},
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.stdout.strip(), "['GREEN', 'GREEN']", r.stdout + r.stderr)
+
+    def test_signal_while_queued_is_incomplete_and_never_starts_ng(self):
+        self.hold("fe", 1, 30)
+        self.fake(npx=text_replay("fe_green"))
+        p = subprocess.Popen([sys.executable, str(GATE), "fe", "--tree", str(self.tree), "--project", "frontend"],
+                             env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        time.sleep(1.5)
+        p.send_signal(signal.SIGTERM)
+        out, _ = p.communicate(timeout=20)
+        self.assertEqual(p.returncode, 4, out)
+        self.assertRegex(out.splitlines()[0], r"^GATE fe INCOMPLETE ")
+        self.assertIn("while waiting for a slot", out)
+        self.assertEqual(self.calls("npx"), [])
+
+    def test_max_wait_must_be_seconds(self):
+        self.fake(npx=text_replay("fe_green"))
+        r = self.gate("fe", "--tree", self.tree, "--project", "frontend", "--max-wait", "soon")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(self.calls("npx"), [])
+
+    def test_modes_without_ng_take_no_frontend_slot(self):
+        self.hold("fe", 1, 30)
+        self.fake(go=go_replay("go_green"))
+        r = self.gate("go", "--tree", self.tree, "--pkg", LOGGER)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIsNone(self.summary_of(r)["slot_wait"])
+
+
 class AiTest(Harness):
     def ai(self, fixture, *args):
         self.fake(docker={"run": text_replay(fixture)})

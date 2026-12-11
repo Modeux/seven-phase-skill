@@ -4,8 +4,8 @@
 Usage:
   python3 gate.py go --tree T [--pkg P ...] [--run NAME ...] [--integ] [--race] [--all] [--timeout D]
                      [--overlay F] [--tags-off] [--build|--vet [--tags T]] [--max-wait S]
-  python3 gate.py fe --tree T --project frontend|admin [--include PATH ...] [--timeout D]
-  python3 gate.py fe-build --tree T --project frontend|admin [--timeout D]
+  python3 gate.py fe --tree T --project frontend|admin [--include PATH ...] [--timeout D] [--max-wait S]
+  python3 gate.py fe-build --tree T --project frontend|admin [--timeout D] [--max-wait S]
   python3 gate.py fe-checks --tree T [--baseline-tree B] [--timeout D]
   python3 gate.py ai --tree T --repo R [--kind pytest|ruff|mypy] [PATH ...] [--timeout D]
   python3 gate.py lint --tree T [--pkg P ...] [--concurrency 2] [--memlimit 3000MiB] [--gogc 50] [--image I]
@@ -22,6 +22,12 @@ go: runs in <T>/backend-golang without GOROOT. --run repeats; `|` inside one --r
     An --integ/--all run removes leftover testcontainers before it starts and after it ends, however it ends
     (line `docker: cleaned N leftover testcontainers`); its own containers count once the go test has exited.
 fe: --include accepts absolute, repo-relative or workspace-relative paths, or a glob under projects/.
+fe, fe-build: queue machine-wide (flock files, same directory as dockerslot.py). A whole-project `fe` holds the
+    single slot of pool `fe`, so whole runs go one at a time (--max-wait 1800). An --include run or a build holds
+    one of 3 slots of pool `fe-narrow` (--max-wait 300) and never waits for a whole run; an --include run gets
+    VITEST_MAX_WORKERS=4. --timeout starts once the slot is held. Past --max-wait seconds the verdict is
+    SLOT-TIMEOUT and nothing ran. A wait of a second or more prints `fe slot: waited Ns` (`slot_wait` in the
+    summary). Who holds what: python3 dockerslot.py --pool fe --slots 1 --status (fe-narrow: --slots 3).
 fe-checks: in <T>/angular-workspace, `node scripts/<f>` for every scripts/check-*.mjs, then `node --test scripts/<f>`
     for every scripts/*.test.mjs, each its own test named by file, all of them even after a red one (default
     --timeout 300s). With --baseline-tree B, a red item that is red in B/angular-workspace too is RED-KNOWN; only the
@@ -59,7 +65,7 @@ without ending and unhandled errors off the list are INCOMPLETE. A --run name th
 tests, or an explicit --pkg with zero tests, is NO-TESTS even when something else passed or every red is on the list.
 
 Exit: 0 matches the expectation (default green; RED-KNOWN counts as green, --expect red needs a new RED);
-      1 does not match; 2 tool error; 3 NO-TESTS; 4 INCOMPLETE; 75 dockerslot gave up waiting.
+      1 does not match; 2 tool error; 3 NO-TESTS; 4 INCOMPLETE; 75 gave up waiting for a slot (docker or fe).
 
 First stdout line: GATE <mode> <verdict> pass=N fail=N skip=N <sec>s out=<path>. Full text goes to --out and
 machine-readable results to <out>.summary.json; `packages` there is {"./internal/x": tests run (pass + fail, no skip)}
@@ -88,6 +94,7 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import _dockerclean  # noqa: E402
 import _runlock  # noqa: E402
+import dockerslot  # noqa: E402
 
 EXIT_MISMATCH = 1
 EXIT_TOOL = 2
@@ -131,6 +138,16 @@ FE_CHECK_EXIT_RE = re.compile(r"^=== fe-check-exit (\S+) (-?\d+)$")
 FE_CHECK_TAIL = 12
 # WHY: the whole set runs in about 12 s; past 5 minutes something hangs, and the gate must end on its own.
 FE_CHECKS_WALL = "300s"
+# WHY: a whole-project `ng test` starts cpu-1 vitest workers (17 on the 18-core machine, about 6 GB). Five at once
+# (12-11: four fix slices of one session plus one receive) took 650-800 s each against 200 s alone and 10-109
+# tests per run died on the 5 s test timeout, so every result was thrown away. One at a time, five runs take
+# about 17 minutes and each one counts.
+FE_WHOLE = ("fe", 1, "1800")
+# WHY a second pool: a narrow run is a slice's red-green loop, seconds long and usually a foreground call; behind
+# a whole run it would outlast the caller's timeout and its prompt cache. Uncapped it starts one worker per spec
+# file (14 for a 14-file directory, probed 12-11), so 3 slots x 4 workers bounds what rides beside a whole run.
+FE_NARROW = ("fe-narrow", 3, "300")
+FE_NARROW_WORKERS = "4"
 KNOWN_UNHANDLED_RE = re.compile(r"^unhandled\s+([1-9]\d*)\s+(\S+)\s+::\s+(\S.*)$")
 COUNT_RE = re.compile(r"(\d+) (failed|passed|skipped|todo|errors?|deselected|xfailed|xpassed)\b")
 PYTEST_END_RE = re.compile(r"\bin \d+(\.\d+)?s\b|no tests ran")
@@ -194,6 +211,7 @@ def _build_parser():
         p = mode(name)
         p.add_argument("--project", required=True, choices=("frontend", "admin"))
         p.add_argument("--timeout")
+        p.add_argument("--max-wait", dest="max_wait")
         if name == "fe":
             p.add_argument("--include", action="append", default=[])
     checks = mode("fe-checks")
@@ -239,8 +257,9 @@ def _on_signal(signum, _frame):
     request_stop(f"interrupted by {signal.Signals(signum).name}")
 
 
-def _child_env(cwd):
+def _child_env(cwd, extra=None):
     env = {k: v for k, v in os.environ.items() if k != "GOROOT"}
+    env.update(extra or {})
     # WHY: the go tool trusts $PWD to resolve relative paths; a stale value from the caller's shell
     # would make -overlay keys miss on a tree reached through a symlink.
     env["PWD"] = str(cwd)
@@ -254,11 +273,11 @@ def _signal_group(pid, sig):
         pass
 
 
-def _execute(argv, cwd, raw_path, wall_s):
+def _execute(argv, cwd, raw_path, wall_s, extra_env=None):
     """Run argv in its own process group with output captured to raw_path; return (rc, stop_reason)."""
     with open(raw_path, "wb") as sink:
         try:
-            proc = subprocess.Popen(argv, cwd=str(cwd), env=_child_env(cwd), stdout=sink, stderr=subprocess.STDOUT,
+            proc = subprocess.Popen(argv, cwd=str(cwd), env=_child_env(cwd, extra_env), stdout=sink, stderr=subprocess.STDOUT,
                                     stdin=subprocess.DEVNULL, start_new_session=True)
         except OSError as e:
             raise ToolError(f"cannot start {argv[0]}: {e}")
@@ -1355,6 +1374,37 @@ def clean_docker(ns):
     return lines
 
 
+def fe_slot_plan(ns):
+    """None for a mode that takes no fe slot, else (pool, slots, max wait seconds, env for the run)."""
+    if ns.mode not in ("fe", "fe-build"):
+        return None
+    narrow = ns.mode == "fe-build" or bool(ns.include)
+    pool, slots, default_wait = FE_NARROW if narrow else FE_WHOLE
+    try:
+        max_wait = float(ns.max_wait or default_wait)
+    except ValueError:
+        raise ToolError(f"--max-wait: want seconds, got {ns.max_wait}")
+    env = {"VITEST_MAX_WORKERS": FE_NARROW_WORKERS} if ns.mode == "fe" and narrow else {}
+    return pool, slots, max_wait, env
+
+
+def _hold_fe_slot(ns, tree, plan):
+    """(held fds or None, seconds waited, why it gave up). The caller releases the fds."""
+    pool, slots, max_wait, _ = plan
+    d = dockerslot.slot_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    who = ["gate.py", ns.mode, "--project", ns.project, "--tree", tree]
+    t0 = time.monotonic()
+    # WHY announce=False: recv.py and mutate.py run gates in their own process and own what they print.
+    held = dockerslot.acquire(d, pool, slots, False, max_wait, who, stop=lambda: _stop_reason is not None,
+                              announce=False)
+    waited = round(time.monotonic() - t0, 1)
+    if held is not None:
+        return held, waited, []
+    busy = dockerslot.holders(d, pool, slots)
+    return None, waited, [f"gave up after {waited:g}s waiting for a {pool} slot; {len(busy)}/{slots} busy"] + busy
+
+
 def _prepare(ns):
     """Validate arguments and return (mode label, argv, cwd, parser, wall seconds)."""
     tree = _resolve_tree(ns)
@@ -1401,6 +1451,7 @@ def _write_outputs(out, summary, res, stop):
     head = [_first_line(summary), f"cmd: {summary['cmd']}", f"tree: {summary['tree']}"]
     if stop:
         head.append(f"stopped: {stop}")
+    head += _slot_wait_lines(summary)
     body = []
     for f in res.failures:
         body.append(f"--- FAILED {f['name']}" + (f" ({f['pkg']})" if f.get("pkg") else ""))
@@ -1417,6 +1468,11 @@ def _write_outputs(out, summary, res, stop):
     text = "\n".join(head + body) + "\n\n=== full output ===\n" + res.text
     pathlib.Path(out).write_text(text, encoding="utf-8")
     pathlib.Path(str(out) + ".summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _slot_wait_lines(s):
+    waited = s.get("slot_wait") or 0
+    return [f"fe slot: waited {waited:g}s"] if waited >= 1 else []
 
 
 def _first_line(s):
@@ -1603,7 +1659,8 @@ def _run_lint(ns):
                  "batches_total": done + failed_leaves, "runs": batches, "image": ns.image, "clean_docker": clean,
                  "own_containers": own_notes,
                  "ignored": len(ignored), "ignored_issues": ignored, "ignore_prefixes": list(prefixes)},
-        "out": str(out), "seconds": seconds, "cmd": " ".join(shlex.quote(c) for c in first_cmd), "label": ns.label,
+        "out": str(out), "seconds": seconds, "slot_wait": None, "cmd": " ".join(shlex.quote(c) for c in first_cmd),
+        "label": ns.label,
     }
     _write_outputs(out, summary, res, None)
     return summary
@@ -1614,6 +1671,7 @@ def _run_gate(ns):
         return _run_lint(ns)
     _load_known_red(ns.known_red)
     mode, cmd, cwd, parse, wall = _prepare(ns)
+    plan = fe_slot_plan(ns)
     tree = os.path.realpath(ns.tree)
     known_file, from_tree = _tree_known_red(ns, tree)
     known_list = _load_known_red(known_file)
@@ -1634,14 +1692,22 @@ def _run_gate(ns):
 
     if docker_tests:
         sweep()
+    held, slot_wait, slot_why, run_env = [], None, [], {}
+    if plan:
+        held, slot_wait, slot_why = _hold_fe_slot(ns, tree, plan)
+        run_env = plan[3]
+    # INVARIANT: the clock starts after the slot is held, so `seconds` and --timeout measure the run, never the queue.
     t0 = time.monotonic()
+    rc, stop = None, None
     try:
-        rc, stop = _execute(cmd, cwd, raw, wall)
+        if held is not None:
+            rc, stop = _execute(cmd, cwd, raw, wall, run_env)
     finally:
         # INVARIANT: on every way out of the run, verdict or not. By now the go test has exited, so the
         # containers it started have no owner and go with the rest; a cleanup failure never changes the verdict.
         if docker_tests:
             sweep()
+        dockerslot.release(held or [])
     seconds = round(time.monotonic() - t0, 1)
     own_note = _remove_own_containers() if ns.mode == "ai" and (stop or _died_of_signal(rc)) else None
 
@@ -1649,7 +1715,16 @@ def _run_gate(ns):
     if rc == EXIT_SLOT:
         with open(raw, encoding="utf-8", errors="replace") as f:
             slot_gave_up = "dockerslot: gave up" in f.read()
-    if slot_gave_up:
+    if held is None:
+        res, known = Result(), None
+        res.text = "\n".join(slot_why) + "\n"
+        if _stop_reason:
+            res.incomplete = [f"{_stop_reason} while waiting for a slot; nothing ran"]
+            verdict = "INCOMPLETE"
+        else:
+            res.reasons = slot_why[:5]
+            verdict = "SLOT-TIMEOUT"
+    elif slot_gave_up:
         res = Result()
         res.text = raw.read_text(encoding="utf-8", errors="replace")
         res.reasons = [x for x in res.text.splitlines() if x.strip()][:5]
@@ -1689,10 +1764,11 @@ def _run_gate(ns):
         "notes": res.notes, "run_unmatched": res.run_unmatched, "known_red": known, "known_red_file": known_file,
         "packages": res.packages,
         "docker_cleaned": cleaned, "docker_clean_error": "; ".join(clean_errs) or None,
-        "out": str(out), "seconds": seconds, "cmd": " ".join(shlex.quote(c) for c in cmd), "label": ns.label,
+        "out": str(out), "seconds": seconds, "slot_wait": slot_wait, "label": ns.label,
+        "cmd": " ".join([f"{k}={v}" for k, v in run_env.items()] + [shlex.quote(c) for c in cmd]),
     }
     _write_outputs(out, summary, res, stop)
-    raw.unlink()
+    raw.unlink(missing_ok=True)
     return summary
 
 
@@ -1739,6 +1815,7 @@ def render(s):
     lines = [_first_line(s)]
     if s["label"]:
         lines.append(f"label: {s['label']}")
+    lines += _slot_wait_lines(s)
     if s["docker_cleaned"] is not None:
         lines.append(f"docker: cleaned {s['docker_cleaned']} leftover testcontainers")
     if s["docker_clean_error"]:

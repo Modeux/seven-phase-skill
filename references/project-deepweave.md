@@ -7,7 +7,7 @@
 ```
 python3 ~/.claude/skills/seven-phase/scripts/gate.py go --tree T --pkg ./internal/x [--pkg ...] [--run NAME ...] [--integ] [--race] [--build|--vet [--tags T]] [--overlay F] [--timeout D]
 gate.py go --tree T --all                                      # 全量整合：拿全部 Docker 槽位，背景跑
-gate.py fe --tree T --project frontend|admin [--include PATH]  # 片收件不帶 --include，跑整包（frontend 約 15,000 支、90–140 秒）
+gate.py fe --tree T --project frontend|admin [--include PATH]  # 片收件不帶 --include，跑整包（frontend 約 22,900 支、單跑約 200 秒；全機一次一趟，見「前台測試排隊」）
 gate.py fe-build --tree T --project frontend|admin
 gate.py ai --tree T --repo <主 checkout> [--kind pytest|ruff|mypy] [PATH ...]
 gate.py clean-docker [--apply]                                 # 列／清殘留 testcontainers（平常不必手動跑，見下面「測試容器自動清」）
@@ -17,7 +17,7 @@ gate.py --await OUT [--await-max 秒]                           # 等背景跑�
 ```
 - 第一行 `GATE <mode> <verdict> pass=N fail=N skip=N <秒>s out=<路徑>`，機器讀 `<out>.summary.json`。
 - verdict：`GREEN`；`RED`（斷言失敗）；`RED-KNOWN`（全部落在既存紅名單，算過）；`BUILD-FAIL`；`NO-TESTS`；`INCOMPLETE`（panic、逾時、被殺、有測試沒跑完、名單外的 unhandled）；`SLOT-TIMEOUT`。後四種都不是綠。
-- exit：0 符合預期；1 不符；2 工具錯誤；3 NO-TESTS；4 INCOMPLETE；75 Docker 槽位等太久。
+- exit：0 符合預期；1 不符；2 工具錯誤；3 NO-TESTS；4 INCOMPLETE；75 槽位等太久（Docker 或前台測試）。
 - **紅跑存檔**：`gate.py ... --expect red --out <片號>-red-run.out`。編譯失敗不算紅。
 - **既存紅名單**隨程式碼版控，`fe` 自動讀 `angular-workspace/known-red-<project>.txt`，`go --integ／--all` 自動讀 `backend-golang/known-red-integration.txt`。不要自己比對名單；紅修好就刪那行。樹太舊、裡面還沒有名單時，`fe` 全專案會判 INCOMPLETE：同步 dev，或帶 `--known-red <主 checkout>/angular-workspace/known-red-<project>.txt`。
 - **名單語法**：一行是一支測試的完整全名。列父測試不吸收子測試，要吸收才寫 `TestX/*`（TestX 本身與底下所有子測試，只有 go 認）。`unhandled <N> <spec> :: <訊息>` 要恰 N 個、訊息與該行完全相等。父測試本體有自己的 `*.go:N:` 輸出也算一筆失敗。`--known-red` 與 `--no-known-red` 同時給是工具錯誤。
@@ -27,6 +27,7 @@ gate.py --await OUT [--await-max 秒]                           # 等背景跑�
 - **測試容器自動清**：`gate.py go --integ／--all` 跑前、跑後各清一次殘留的 testcontainers（輸出一行 `docker: cleaned N leftover testcontainers`；被中斷、紅、等不到槽位也照清），自己這次起的在 `go test` 結束的當下就算殘留，不等 Ryuk。`gate.py ai`／`lint` 被逾時或訊號停掉時，回收自己起的那顆容器（`docker run --rm` 的 client 被殺，容器會繼續跑）。`dockerslot.py --` 手包的指令同樣跑前跑後清。
   - 殘留的判法（`scripts/_dockerclean.py`）：已 dead／exited；或容器標籤上的 session id 對不回任何活著的行程（起它的 `go test` 已結束）；判不了擁有者的才看年齡，超過 50 分鐘算。**對得回活著的 `go test` 就不動，不管多老**——別的 session 正在跑的整合測試不會被清掉。沒標 `org.testcontainers=true` 的容器（dev stack、compose）從不列入。
   - 擁有者判法只認驗過的 testcontainers-go 版本（`VERIFIED_GO`，目前 0.41.0）與 macOS。repo 升版後 `gate.py clean-docker` 會印 `note: testcontainers-go <版本> is not in VERIFIED_GO`、退回只看年齡；驗法：整合測試正在跑的時候另開一條跑 `gate.py clean-docker`，那次的容器算在 `kept=`（不在 `found=`）才把新版號加進去。
+- **前台測試排隊**（`gate.py` 自己排，不必手包；`recv.py`、`mutate.py` 經它跑的也算）：整包 `fe`（不帶 `--include`）全機一次一趟，後到的排隊，最久等 `--max-wait` 1800 秒；帶 `--include` 的窄跑與 `fe-build` 另有 3 個槽（`--max-wait` 300 秒），不排在整包後面，窄跑限 4 顆 vitest worker。`--timeout` 與第一行的秒數從拿到槽才起算；等了 1 秒以上輸出多一行 `fe slot: waited Ns`。等不到＝`SLOT-TIMEOUT`、exit 75、什麼都沒跑：重跑，不是紅。整包閘與帶整包閘的 `recv.py --apply` 可能排很久：背景跑，`gate.py` 用 `--out`＋`--await` 等。誰佔著：`dockerslot.py --pool fe --slots 1 --status`（窄跑池 `--pool fe-narrow --slots 3`）。不經 `gate.py` 手打的 `ng test` 不排隊，別這樣跑整包。為什麼：一趟整包開 17 顆 worker、約 6 GB；12-11 五趟同時跑，每趟 650–800 秒（單跑約 200 秒）、10–109 支死在 5 秒逾時，五份結果全部作廢。
 - worktree 要先 `pnpm install`（缺 node_modules 時工具會印該跑的指令）。
 
 **突變一律走 `mutate.py`，不要手改檔再還原**：

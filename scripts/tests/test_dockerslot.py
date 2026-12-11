@@ -166,5 +166,56 @@ class DockerSlotTest(unittest.TestCase):
         self.assertFalse((self.dir / "a.end").exists())
 
 
+
+class InProcessTest(unittest.TestCase):
+    """gate.py takes and gives back slots many times inside one process."""
+
+    def setUp(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        self.addCleanup(sys.path.remove, str(SCRIPT.parent))
+        import dockerslot
+        self.slot = dockerslot
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = pathlib.Path(self.tmp.name)
+
+    def take(self, take_all=False, max_wait=0.2, **kw):
+        return self.slot.acquire(self.dir, "p", 2, take_all, max_wait, ["x"], announce=False, **kw)
+
+    def open_fds(self):
+        return len(os.listdir("/dev/fd"))
+
+    def test_every_slot_can_be_taken_again_after_release(self):
+        first = self.take(take_all=True)
+        self.assertIsNotNone(first)
+        self.assertIsNone(self.take(take_all=True))
+        self.slot.release(first)
+        again = self.take(take_all=True)
+        self.assertIsNotNone(again, "the pool's all-lock stayed held after release")
+        self.slot.release(again)
+        one = self.take()
+        self.assertIsNotNone(one, "a single slot could not start after an all-holder released")
+        self.slot.release(one)
+
+    def test_no_descriptor_is_left_open_on_any_way_out(self):
+        before = self.open_fds()
+        for take_all in (False, True):
+            held = self.take(take_all=take_all)
+            self.slot.release(held)
+            self.assertEqual(self.open_fds(), before, f"take_all={take_all}")
+        held = self.take(take_all=True)
+        self.assertIsNone(self.take())
+        self.assertIsNone(self.take(take_all=True))
+        self.slot.release(held)
+        self.assertEqual(self.open_fds(), before)
+
+    def test_stop_ends_the_wait_before_max_wait(self):
+        held = self.take(take_all=True)
+        self.addCleanup(self.slot.release, held)
+        t0 = time.monotonic()
+        self.assertIsNone(self.take(max_wait=30, stop=lambda: True))
+        self.assertLess(time.monotonic() - t0, 5)
+
+
 if __name__ == "__main__":
     unittest.main()
