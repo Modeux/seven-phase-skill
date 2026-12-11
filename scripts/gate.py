@@ -10,6 +10,7 @@ Usage:
   python3 gate.py ai --tree T --repo R [--kind pytest|ruff|mypy] [PATH ...] [--timeout D]
   python3 gate.py lint --tree T [--pkg P ...] [--concurrency 2] [--memlimit 3000MiB] [--gogc 50] [--image I]
                        [--timeout 40m] [--max-wait 1800] [--clean-docker] [--ignore-prefix tmp/ ... | --no-ignore]
+                       [--cache-cap-mb N]
   python3 gate.py clean-docker [--apply]
   python3 gate.py --await OUT [--await-max SECONDS]
 Shared: --out FILE (default <T>/tmp/gate/<mode>-<time>.out), --expect red|green, --known-red FILE, --no-known-red,
@@ -47,6 +48,13 @@ lint: golangci-lint in docker on <T>/backend-golang, one dockerslot slot per bat
     leftover testcontainers are always listed and removed only with --clean-docker. An issue (typecheck included)
     whose path starts with an --ignore-prefix (repeatable, replaces the default tmp/, the gitignored probes) never
     counts; --no-ignore counts everything, an empty prefix is a tool error.
+    Every batch mounts the volume `deepweave-golangci-cache` at /root/.cache (Go build cache and golangci's own),
+    shared by every tree on the machine, so a rerun rechecks only the packages that changed and their dependents.
+    Before the first batch its size is read once (`du` in a throwaway container). Over --cache-cap-mb (default
+    `golangci_cache_cap_mb` in <T>/justfile, else 8000; 0 = no check) the volume is removed with `docker volume rm`
+    and the run rebuilds it; docker refuses while another container mounts it, and then it stays. A line
+    `cache: <size>MB over cap <cap>MB, reset|kept (...)` is printed only then; the summary's `lint.cache` always
+    says what happened. A size that cannot be read removes nothing. None of this changes the verdict.
     First line: GATE lint <verdict> issues=<new> known=<listed hits> ignored=<n> batches=<finished>/<planned>
     incomplete=<patterns> out=<path>, then one line per new issue (`path:line:col message (linter)`) and per unfinished pattern.
 
@@ -155,6 +163,10 @@ RUFF_RE = re.compile(r"^(\S+?:\d+:\d+): ([A-Z]+\d+) (.*)$")
 MYPY_RE = re.compile(r"^(\S+?:\d+): error: (.*)$")
 GOLINT_IMAGE = "golangci/golangci-lint:v2.14.0"
 GOLINT_MODCACHE = "deepweave-golangci-modcache"
+# INVARIANT: same volume name and mount point as the two lint recipes in the project justfile; a different name
+# here means the gate and `just lint-gateway` each keep their own multi-GB copy.
+GOLINT_CACHE = "deepweave-golangci-cache"
+GOLINT_CACHE_CAP_MB = 8000
 GOLINT_KNOWN = "known-red-golint.txt"
 GOLINT_BATCHES = 4
 GOLINT_OOM_RC = 137
@@ -166,6 +178,7 @@ GOLINT_TALLY_RE = re.compile(r"^(\d+ issues?[.:]?|\* [\w-]+: \d+)$")
 GOLINT_CARET_RE = re.compile(r"^\s*\^+\s*$")
 GOLINT_OOM_RE =re.compile(r"signal: killed|\bKilled\b|cannot allocate memory")
 GOLINT_IMAGE_RE = re.compile(r'^golangci_lint_image\s*:=\s*"([^"]+)"', re.M)
+GOLINT_CACHE_CAP_RE = re.compile(r'^golangci_cache_cap_mb\s*:=\s*"(\d+)"', re.M)
 MEMLIMIT_RE = re.compile(r"^\d+(B|KiB|MiB|GiB|TiB)?$")
 
 _stop_reason = None
@@ -233,6 +246,7 @@ def _build_parser():
     lint.add_argument("--clean-docker", dest="clean_docker", action="store_true")
     lint.add_argument("--ignore-prefix", dest="ignore_prefix", action="append")
     lint.add_argument("--no-ignore", dest="no_ignore", action="store_true")
+    lint.add_argument("--cache-cap-mb", dest="cache_cap_mb")
     clean = mode("clean-docker", tree=False)
     clean.add_argument("--apply", action="store_true")
     return ap
@@ -1054,13 +1068,17 @@ def _ai_argv(ns, tree, repo):
             "-e", "APP_ENV=development", "-e", "MYPY_CACHE_DIR=/tmp/mypy", AI_IMAGE, ".venv/bin/python"] + tool
 
 
-def _justfile_lint_image(tree):
+def _justfile_value(tree, pattern, default):
     try:
         text = pathlib.Path(tree, "justfile").read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return GOLINT_IMAGE
-    m = GOLINT_IMAGE_RE.search(text)
-    return m.group(1) if m else GOLINT_IMAGE
+        return default
+    m = pattern.search(text)
+    return m.group(1) if m else default
+
+
+def _justfile_lint_image(tree):
+    return _justfile_value(tree, GOLINT_IMAGE_RE, GOLINT_IMAGE)
 
 
 def _validate_lint(ns, tree):
@@ -1089,6 +1107,10 @@ def _validate_lint(ns, tree):
     ns.ignore_prefix = [p[2:] if p.startswith("./") else p for p in prefixes]
     if not ns.image:
         ns.image = _justfile_lint_image(tree)
+    if ns.cache_cap_mb is None:
+        ns.cache_cap_mb = _justfile_value(tree, GOLINT_CACHE_CAP_RE, str(GOLINT_CACHE_CAP_MB))
+    if not re.match(r"^\d+$", ns.cache_cap_mb):
+        raise ToolError(f"--cache-cap-mb: want megabytes as a whole number (0 = no check), got {ns.cache_cap_mb}")
     patterns = []
     for p in [_norm_pkg(backend, tree, p) for p in ns.pkg] or ["./..."]:
         if p not in patterns:
@@ -1099,7 +1121,8 @@ def _validate_lint(ns, tree):
 def lint_argv(ns, tree, patterns):
     """The full command for one lint batch, dockerslot wrapper included."""
     cmd = ["docker", "run", "--rm", "--label", RUN_LABEL, "-e", f"GOMEMLIMIT={ns.memlimit}", "-e", f"GOGC={ns.gogc}",
-           "-v", f"{tree}:/app", "-v", f"{GOLINT_MODCACHE}:/go/pkg/mod", "-w", "/app/backend-golang",
+           "-v", f"{tree}:/app", "-v", f"{GOLINT_MODCACHE}:/go/pkg/mod", "-v", f"{GOLINT_CACHE}:/root/.cache",
+           "-w", "/app/backend-golang",
            ns.image, "golangci-lint", "run", "--concurrency", ns.concurrency] + list(patterns)
     return [sys.executable, str(DOCKERSLOT), "--no-sweep", "--max-wait", ns.max_wait, "--"] + cmd
 
@@ -1545,6 +1568,29 @@ def _clean_line(apply):
     return f"clean-docker found={len(orphans)} removed={len(orphans) if apply else 0}"
 
 
+def _cache_line(ns):
+    """What happened to the lint cache volume before the run. Never raises: the cache only buys speed."""
+    cap = int(ns.cache_cap_mb)
+    if not cap:
+        return "cache: cap off"
+    try:
+        r = subprocess.run(["docker", "run", "--rm", "-v", f"{GOLINT_CACHE}:/c:ro", ns.image, "du", "-sm", "/c"],
+                           capture_output=True, text=True, timeout=120)
+        m = re.match(r"^(\d+)\s", r.stdout)
+        if r.returncode or not m:
+            return "cache: size unknown"
+        size = int(m.group(1))
+        if size <= cap:
+            return f"cache: {size}MB (cap {cap}MB)"
+        # WHY: `docker volume rm` fails while any container mounts the volume, and that refusal is the only lock
+        # between trees. Deleting files inside the volume instead would pull entries out from under another
+        # tree's running lint.
+        rm = subprocess.run(["docker", "volume", "rm", GOLINT_CACHE], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return "cache: size unknown"
+    return f"cache: {size}MB over cap {cap}MB, " + ("kept (docker would not remove it)" if rm.returncode else "reset")
+
+
 def _run_lint(ns):
     mode, first_cmd, tree, _, wall = _prepare(ns)
     patterns = _validate_lint(ns, tree)
@@ -1554,6 +1600,7 @@ def _run_lint(ns):
     out.parent.mkdir(parents=True, exist_ok=True)
     raw = pathlib.Path(str(out) + ".raw")
     clean = _clean_line(ns.clean_docker)
+    cache = _cache_line(ns)
     backend = os.path.join(tree, "backend-golang")
 
     t0 = time.monotonic()
@@ -1657,6 +1704,7 @@ def _run_lint(ns):
         "packages": None, "docker_cleaned": None, "docker_clean_error": None,
         "lint": {"new": new, "known_hits": len(issues) - len(new), "batches_done": done,
                  "batches_total": done + failed_leaves, "runs": batches, "image": ns.image, "clean_docker": clean,
+                 "cache": cache,
                  "own_containers": own_notes,
                  "ignored": len(ignored), "ignored_issues": ignored, "ignore_prefixes": list(prefixes)},
         "out": str(out), "seconds": seconds, "slot_wait": None, "cmd": " ".join(shlex.quote(c) for c in first_cmd),
@@ -1791,6 +1839,8 @@ def _failure_lines(failures, per_failure):
 def _render_lint(s):
     x = s["lint"]
     lines = [_first_line(s), x["clean_docker"]] + x["own_containers"]
+    if "over cap" in x.get("cache", ""):
+        lines.append(x["cache"])
     if s["label"]:
         lines.append(f"label: {s['label']}")
     lines += [_short(b) for b in s["build"][:12]]

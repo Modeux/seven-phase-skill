@@ -22,7 +22,9 @@ cfg = json.load(open(os.environ["FAKE_CFG"], encoding="utf-8"))
 log = {"name": "docker", "argv": argv, "cwd": os.getcwd(), "pid": os.getpid()}
 sub = argv[0] if argv else ""
 c = {}
-if sub == "run":
+if sub == "run" and "du" in argv:
+    c = cfg.get("docker", {}).get("du", {})
+elif sub == "run":
     pats = argv[argv.index("--concurrency") + 2:] if "--concurrency" in argv else []
     log["patterns"] = pats
     for rule in cfg.get("lint", []):
@@ -74,7 +76,13 @@ class LintHarness(Harness):
         return self.gate("lint", "--tree", self.tree, *args)
 
     def runs(self):
-        return [c for c in self.calls("docker") if c["argv"] and c["argv"][0] == "run"]
+        return [c for c in self.calls("docker") if c["argv"] and c["argv"][0] == "run" and "du" not in c["argv"]]
+
+    def docker_calls(self, sub):
+        return [c["argv"] for c in self.calls("docker") if c["argv"] and c["argv"][0] == sub]
+
+    def size_checks(self):
+        return [a for a in self.docker_calls("run") if "du" in a]
 
     def known(self, *lines, name="known.txt"):
         p = self.tmp / name
@@ -262,6 +270,7 @@ class LintCommandTest(LintHarness):
         self.assertEqual(call["argv"], [
             "run", "--rm", "--label", call["argv"][3], "-e", "GOMEMLIMIT=3000MiB", "-e", "GOGC=50",
             "-v", f"{self.tree}:/app", "-v", "deepweave-golangci-modcache:/go/pkg/mod",
+            "-v", "deepweave-golangci-cache:/root/.cache",
             "-w", "/app/backend-golang", "golangci/golangci-lint:v2.14.0",
             "golangci-lint", "run", "--concurrency", "2", "./..."])
         self.assertIn("docker: 1/3 busy", call["shell"])
@@ -279,7 +288,8 @@ class LintCommandTest(LintHarness):
         self.assertIn("golangci/golangci-lint:v9", a)
 
     def test_bad_tuning_values_are_tool_errors(self):
-        for args in (("--concurrency", "0"), ("--memlimit", "lots"), ("--gogc", "x"), ("--timeout", "soon")):
+        for args in (("--concurrency", "0"), ("--memlimit", "lots"), ("--gogc", "x"), ("--timeout", "soon"),
+                     ("--cache-cap-mb", "big"), ("--cache-cap-mb", "-1")):
             with self.subTest(args):
                 self.assertEqual(self.lint(*args, rules=[GREEN]).returncode, 2)
 
@@ -307,6 +317,79 @@ class LintCommandTest(LintHarness):
         self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
         self.assertIn("GATE lint SLOT-TIMEOUT ", r.first)
         self.assertEqual(self.runs(), [])
+
+
+class LintCacheTest(LintHarness):
+    VOLUME_RM = ["volume", "rm", "deepweave-golangci-cache"]
+
+    def test_size_is_read_from_the_cache_volume_mounted_read_only(self):
+        self.fake(docker={"du": {"text": "1702\t/c\n"}})
+        r = self.lint(rules=[GREEN])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.size_checks(), [["run", "--rm", "-v", "deepweave-golangci-cache:/c:ro",
+                                               "golangci/golangci-lint:v2.14.0", "du", "-sm", "/c"]])
+
+    def test_under_the_cap_keeps_the_volume_and_says_nothing_on_stdout(self):
+        self.fake(docker={"du": {"text": "1702\t/c\n"}})
+        r = self.lint(rules=[GREEN])
+        self.assertEqual(self.docker_calls("volume"), [])
+        self.assertEqual(self.summary_of(r)["lint"]["cache"], "cache: 1702MB (cap 8000MB)")
+        self.assertNotIn("cache:", r.stdout)
+
+    def test_exactly_at_the_cap_is_kept(self):
+        self.fake(docker={"du": {"text": "8000\t/c\n"}})
+        self.lint(rules=[GREEN])
+        self.assertEqual(self.docker_calls("volume"), [])
+
+    def test_over_the_cap_removes_the_volume_before_the_lint_run(self):
+        self.fake(docker={"du": {"text": "8001\t/c\n"}})
+        r = self.lint(rules=[GREEN])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.docker_calls("volume"), [self.VOLUME_RM])
+        order = [c["argv"] for c in self.calls("docker")]
+        self.assertLess(order.index(self.VOLUME_RM), order.index(self.runs()[0]["argv"]))
+        self.assertIn("cache: 8001MB over cap 8000MB, reset", r.stdout.splitlines())
+        self.assertEqual(len(self.runs()), 1)
+
+    def test_volume_another_run_still_mounts_is_kept_and_the_lint_still_runs(self):
+        self.fake(docker={"du": {"text": "9000\t/c\n"}, "volume": {"text": "Error response from daemon: remove deepweave-golangci-cache: volume is in use\n", "rc": 1}})
+        r = self.lint(rules=[GREEN])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(" GREEN ", r.first)
+        self.assertIn("cache: 9000MB over cap 8000MB, kept (docker would not remove it)", r.stdout.splitlines())
+        self.assertEqual(len(self.runs()), 1)
+
+    def test_unreadable_size_removes_nothing_and_does_not_change_the_verdict(self):
+        for answer in ({"text": ""}, {"text": "du: cannot access\n", "rc": 1}, {"text": "lots\t/c\n"}):
+            with self.subTest(answer):
+                self.fake(docker={"du": answer})
+                r = self.lint(rules=[GREEN])
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(self.docker_calls("volume"), [])
+                self.assertEqual(self.summary_of(r)["lint"]["cache"], "cache: size unknown")
+
+    def test_cap_zero_skips_the_size_check_but_still_mounts_the_cache(self):
+        self.fake(docker={"du": {"text": "99999\t/c\n"}})
+        r = self.lint("--cache-cap-mb", "0", rules=[GREEN])
+        self.assertEqual(self.size_checks(), [])
+        self.assertEqual(self.docker_calls("volume"), [])
+        self.assertIn("deepweave-golangci-cache:/root/.cache", self.runs()[0]["argv"])
+        self.assertEqual(self.summary_of(r)["lint"]["cache"], "cache: cap off")
+
+    def test_cap_comes_from_the_tree_justfile_and_the_flag_wins(self):
+        (self.tree / "justfile").write_text('golangci_cache_cap_mb := "500"\n', encoding="utf-8")
+        self.fake(docker={"du": {"text": "600\t/c\n"}})
+        self.lint(rules=[GREEN])
+        self.assertEqual(self.docker_calls("volume"), [self.VOLUME_RM])
+        self.log_path.unlink()
+        self.lint("--cache-cap-mb", "700", rules=[GREEN])
+        self.assertEqual(self.docker_calls("volume"), [])
+
+    def test_size_is_checked_once_even_when_oom_splits_the_run(self):
+        self.fake(docker={"du": {"text": "1702\t/c\n"}})
+        self.lint(rules=[dict(OOM, has="./..."), GREEN])
+        self.assertGreater(len(self.runs()), 1)
+        self.assertEqual(len(self.size_checks()), 1)
 
 
 def count_issue_lines(name):
