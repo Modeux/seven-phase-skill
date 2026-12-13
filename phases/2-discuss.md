@@ -13,7 +13,7 @@
 **給推薦前：方向題與創意題先過外部三家（條件觸發）**
 - **觸發**：要 owner 選方向或選創意（做哪一種玩法、內容怎麼寫、命名、範圍取捨），而主 session 手上只有自己想的方案。**不觸發**：事實題（自己查掉）、有既定做法的小決定、三取向架構對照（它已經有三個獨立取向；owner 當下說要聽外部意見才派）。
 - **材料包**：只放事實、owner 原話、已定的決定與候選稿，**不帶主 session 的結論與推薦**；方案拿掉會帶風向的名稱與順序。題目要求先結論後理由、要一題反方、每個論點標證據等級。送出前確認已被 owner 否決的內容沒有混進去。
-- **派工**：同一則訊息並行派 codex、grok、agy（`scripts/run_external.py`；材料上限與各家的工作目錄見 `references/external-review.md`「材料包」）。某一家跑不了不替補，交 owner 決定等、重跑或少一家。
+- **派工**：同一則訊息並行派 codex、grok、agy（`scripts/run_external.py --purpose opinion`，codex 走 xhigh；材料上限與各家的工作目錄見 `references/external-review.md`「材料包」）。某一家跑不了不替補，交 owner 決定等、重跑或少一家。
 - **合成**（寫進任務目錄的討論記錄，例 `IDEATION.md`）：三家一致的、分歧與主 session 的判斷、各家認為最可能失敗的方式、主 session 被更正的地方、帶進規格的改動。外部意見是待驗證的宣稱：會改變推薦的說法先回程式碼或 owner 原話核過。合成完才給推薦與 AskUserQuestion。
 - 輪數多時在輪與輪之間 `/compact`：合成吃主 session 的 context。
 - 為什麼：主 session 寫完研究後錨定在自己的第一個想法。journey-threshold 五輪裡三輪推翻或更正了主 session 原本的推薦（owner 11-20：「創意發想請跟外部 ai 一起討論」；checkpoint 選「寫進去，只限方向與創意題」）。每輪約 5–10 分鐘。

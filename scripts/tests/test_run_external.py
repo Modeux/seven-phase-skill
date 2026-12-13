@@ -22,7 +22,8 @@ REPORT = "### [HIGH] something broke\nbody\n\n## 已查證無問題\n- fine\n"
 # whether the CLI was invoked at all (agy oversize must not invoke it).
 FAKE = r'''#!{py}
 import os, pathlib, sys
-pathlib.Path(os.environ["FAKE_CALLED"]).write_text("called")
+import json
+pathlib.Path(os.environ["FAKE_CALLED"]).write_text(json.dumps(sys.argv[1:]))
 mode = os.environ.get("FAKE_MODE", "ok")
 report = {report!r}
 name = pathlib.Path(sys.argv[0]).name
@@ -110,6 +111,17 @@ class RunExternalTest(unittest.TestCase):
         self.assertEqual(st["log"], str((self.review / "ext-codex.log").resolve()))
         self.assertIn("finished", st)
         self.assertIsInstance(st["secs"], int)
+
+    def test_codex_effort_follows_purpose_review_high_opinion_xhigh(self):
+        # INVARIANT: owner 12-13 — reviews run astra 6.3 high, outside opinions xhigh; the default is review.
+        for extra, effort, purpose in (((), "high", "review"), (("--purpose", "opinion"), "xhigh", "opinion")):
+            with self.subTest(purpose=purpose):
+                r, _ = self.run_lane("codex", extra=extra)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                argv = json.loads(self.called.read_text())
+                self.assertEqual(argv[argv.index("-m") + 1], "gpt-6.3-astra")
+                self.assertIn(f"model_reasoning_effort={effort}", argv)
+                self.assertEqual(self.status("codex")["purpose"], purpose)
 
     def test_grok_ok_lands_report(self):
         r, out = self.run_lane("grok")

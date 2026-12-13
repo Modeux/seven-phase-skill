@@ -5,6 +5,8 @@ Usage:
   python3 run_external.py codex --packet <packet.md> --snapshot <wt-snap> --out <lane-codex.md> [--root <repo>]
   python3 run_external.py grok  --packet <packet.md> --snapshot <wt-snap> --out <lane-grok.md>
   python3 run_external.py agy   --packet <packet.md> --snapshot <wt-snap> --out <lane-agy.md>
+  --purpose opinion (default review) for an outside opinion rather than a review: phase 2 direction/creative
+  questions and the loop-breaker discussion. It only changes codex's effort (CODEX_EFFORT).
 A log is written next to --out as ext-<lane>.log, and a status file as <out stem>.status.json
 (lane-codex.md -> lane-codex.status.json) that reviewcov.py reads. The CLI writes to <out>.partial;
 only a zero-exit, non-blank report replaces <out>, so a failure never clobbers or impersonates a report.
@@ -24,7 +26,10 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from _lanes import write_status  # noqa: E402
 
-CODEX_MODEL, CODEX_EFFORT = "gpt-6.2-sol", "xhigh"
+# WHY: owner 12-13 picked gpt-6.3-astra: high for reviews (diff / PLAN), xhigh for outside opinions
+# (direction and creative questions, loop-breaker). 6.2-astra xhigh on every review was too costly (11-25).
+CODEX_MODEL = "gpt-6.3-astra"
+CODEX_EFFORT = {"review": "high", "opinion": "xhigh"}
 GROK_MODEL = "grok-4.7"
 AGY_MODEL, AGY_EFFORT = "gemini-4-neon", "xhigh"
 # WHY: the CLI waits at most 5 min for the first streamed bytes (hard-coded, no flag), then restarts the
@@ -59,6 +64,8 @@ def main():
     ap.add_argument("--snapshot", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--root", default=None, help="cwd for codex (repo root); default: snapshot's parent repo cwd")
+    ap.add_argument("--purpose", choices=["review", "opinion"], default="review",
+                    help="review: diff/PLAN review; opinion: direction/creative question (codex effort only)")
     ap.add_argument("--timeout", type=int, default=None, help="wall clock in seconds; default per lane (see Exit)")
     a = ap.parse_args()
     wall = a.timeout or WALL_S[a.lane]
@@ -69,7 +76,7 @@ def main():
     partial = out.with_name(out.name + ".partial")
     status_file = out.with_suffix(".status.json")
     size = packet.stat().st_size
-    base = dict(lane=a.lane, snapshot=str(snap), packet=str(packet), packet_bytes=size, log=str(log_path))
+    base = dict(lane=a.lane, purpose=a.purpose, snapshot=str(snap), packet=str(packet), packet_bytes=size, log=str(log_path))
     print(f"{a.lane}: packet {size} bytes")
     # WHY: a partial left by an earlier crash would otherwise be promoted as this run's report.
     partial.unlink(missing_ok=True)
@@ -79,7 +86,7 @@ def main():
         # report survive a failure and be read as current.
         with open(packet) as fin, open(log_path, "w") as log:
             rc = _run(["codex", "exec", "-m", CODEX_MODEL, "-c", 'sandbox_mode="read-only"',
-                       "-c", f"model_reasoning_effort={CODEX_EFFORT}", "-C", str(snap),
+                       "-c", f"model_reasoning_effort={CODEX_EFFORT[a.purpose]}", "-C", str(snap),
                        "--skip-git-repo-check", "-o", str(partial), "-"],
                       wall, log_path, stdin=fin, stdout=log, stderr=subprocess.STDOUT, cwd=a.root or None)
     elif a.lane == "grok":

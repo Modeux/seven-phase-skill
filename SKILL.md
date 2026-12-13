@@ -90,7 +90,7 @@ commit／push、prod 查詢、fast mode、subagent 模型、graphify 的禁令�
     2. **觸發表**：會影響同一塊的觸發情況（狀態×動作、在途×另一動作、0／>0、失敗、到底）逐列用同一種指令跑過，記下現在紅或綠。
     agent 照 `assets/fixplan.md`「行為 bug 的回饋迴圈」做；收件時主 session 重跑那條指令與整張觸發表，PROGRESS 該片紀錄寫一行：指令、觸發表幾列、修後幾列符合預期。
     只有真瀏覽器看得到的 bug，派工訊息附走一趟環境（唯讀，規則見 `assets/fixplan.md` 環境規則「真瀏覽器」）；修片報告的「主 session 要量的點」**逐條有腳本跑過、存了輸出才算收件**，沒腳本的點＝還沒收。
-  - **同一塊（同一元件或行為）修了兩輪、重走仍冒「中」以上的新 bug＝迴圈**：停開修片；把這塊歷輪的走查發現與量測、相關程式碼、觸發表組成一份證據包（與 reviewer 手上的同一份事實），交 codex／grok／agy 並行討論「做法本身對不對、該換什麼設計、哪些要真引擎測」（`run_external.py`）；收件合成後用 AskUserQuestion 問 owner「採用收斂出的做法（附預估時間）／停損（記 BACKLOG）」，答之前不開下一片。
+  - **同一塊（同一元件或行為）修了兩輪、重走仍冒「中」以上的新 bug＝迴圈**：停開修片；把這塊歷輪的走查發現與量測、相關程式碼、觸發表組成一份證據包（與 reviewer 手上的同一份事實），交 codex／grok／agy 並行討論「做法本身對不對、該換什麼設計、哪些要真引擎測」（`run_external.py --purpose opinion`）；收件合成後用 AskUserQuestion 問 owner「採用收斂出的做法（附預估時間）／停損（記 BACKLOG）」，答之前不開下一片。
   - 為什麼：修片→重走曾經跑了十輪、每輪約 1 小時，後幾輪的新 bug 都是上一輪修法帶出來的，低項也走完整循環（history 10-19）。進場門檻借自 `mattpocock-skills:diagnosing-bugs`：第一次修就跑過整張觸發表，才擋得到修法在別的觸發情況帶出的新 bug；修片 agent 沒有 Skill 工具、載不了那份 skill，所以要點直接寫進任務包。
 - **改流程就登記驗收**：改本 skill、repo 的 hook／agent 檔／settings，或 CLAUDE.md 結構，同一次就在 `ACCEPTANCE.md`「待驗」加一列（到期日、指令、判準＋基線、出處）；驗收指令不准指向 `tmp/`。看板在 SessionStart 列出到期的列；看到「驗收到期」，在下一次回報時跟 owner 提一句。為什麼：沒登記、或驗收腳本放在會被清掉的地方，規則就一直加卻不知道哪些有用（history 10-17）。
 - **說明檔大小**：看板列出超過 40KB（根 `CLAUDE.md` 12KB、`backend-golang`／`angular-workspace` 母檔 20KB）或比上次檢討長 20% 以上（且至少多 2KB）的 CLAUDE.md／`.claude/rules/` 檔。第 7 階段搬耐久結論後跑 `scripts/board.py --docsize`，checkpoint 回報淨增減；把一份推過上限的，同一包內合併改寫或依「全程規則」拆規則檔；拆出去的那份 `paths:` 收到它實際講到的檔，不沿用原檔的 glob。`--docsize` 末段「一起載入」列出讀一個檔會掛上最多說明的幾組（上限 100KB），這包讓其中一組變重的，checkpoint 一併回報。為什麼：只靠文字規則「合併改寫、不往後追加」守不住大小，瘦身後 11 天總量就多了五成（history 10-17）；單檔上限靠拆檔就能過，同一條 glob 的兩份每次一起載、載入量沒少（history 11-30）。
