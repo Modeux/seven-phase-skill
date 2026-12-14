@@ -31,6 +31,10 @@ log = {"name": name, "argv": argv, "cwd": os.getcwd(), "goroot": os.environ.get(
 c = cfg.get(name, {})
 if name == "docker":
     c = c.get(argv[0] if argv else "", {})
+for rule in c.get("argv", []):
+    if all(tok in argv for tok in rule["has"]):
+        c = rule["use"]
+        break
 overlay = {}
 if "-overlay" in argv:
     overlay = json.load(open(argv[argv.index("-overlay") + 1], encoding="utf-8"))["Replace"]
@@ -47,6 +51,10 @@ if c.get("shell"):
     log["shell"] = subprocess.run(c["shell"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
 with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as f:
     f.write(json.dumps(log) + "\n")
+for made, body in c.get("emit", {}).items():
+    made = os.path.join(argv[argv.index("-o") + 1], made)
+    open(made, "w", encoding="utf-8").write(body)
+    os.chmod(made, 0o755)
 if c.get("file"):
     sys.stdout.write(open(c["file"], encoding="utf-8").read())
 if c.get("text"):

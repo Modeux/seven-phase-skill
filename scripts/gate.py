@@ -3,7 +3,7 @@
 
 Usage:
   python3 gate.py go --tree T [--pkg P ...] [--run NAME ...] [--integ] [--race] [--all] [--timeout D]
-                     [--overlay F] [--tags-off] [--build|--vet [--tags T]] [--max-wait S]
+                     [--overlay F] [--tags-off] [--build|--vet [--tags T]] [--max-wait S] [--no-shard]
   python3 gate.py fe --tree T --project frontend|admin [--include PATH ...] [--timeout D] [--max-wait S]
   python3 gate.py fe-build --tree T --project frontend|admin [--timeout D] [--max-wait S]
   python3 gate.py fe-checks --tree T [--baseline-tree B] [--timeout D]
@@ -22,6 +22,14 @@ go: runs in <T>/backend-golang without GOROOT. --run repeats; `|` inside one --r
     --pkg accepts ./internal/x, internal/x, backend-golang/internal/x or an absolute path.
     An --integ/--all run removes leftover testcontainers before it starts and after it ends, however it ends
     (line `docker: cleaned N leftover testcontainers`); its own containers count once the go test has exited.
+    The docker slot is held by this process (--max-wait 300, --all 1800): `seconds` and -timeout start once it is
+    held, a wait of a second or more prints `docker slot: waited Ns` (`slot_wait` in the summary), and past
+    --max-wait the verdict is SLOT-TIMEOUT.
+    --all with no --pkg and no --run is split: ./cmd/server runs as 4 and ./internal/worker as 3 slices of one
+    `go test -c` binary each (every n-th top-level test; the last slice takes whatever the others do not name),
+    beside one `go test -p <CPUs - 7>` of every other package, so as many test binaries run at once as before.
+    Line `sliced: <pkg> x<n> (<seconds per slice>); build Ns; rest -p N Ns`, `shards` in the summary; `cmd` stays
+    the plain command. --no-shard, fewer than 11 CPUs, or a tree without those packages runs the plain command.
 fe: --include accepts absolute, repo-relative or workspace-relative paths, or a glob under projects/.
 fe, fe-build: queue machine-wide (flock files, same directory as dockerslot.py). A whole-project `fe` holds the
     single slot of pool `fe`, so whole runs go one at a time (--max-wait 1800). An --include run or a build holds
@@ -30,8 +38,8 @@ fe, fe-build: queue machine-wide (flock files, same directory as dockerslot.py).
     SLOT-TIMEOUT and nothing ran. A wait of a second or more prints `fe slot: waited Ns` (`slot_wait` in the
     summary). Who holds what: python3 dockerslot.py --pool fe --slots 1 --status (fe-narrow: --slots 3).
 fe-checks: in <T>/angular-workspace, `node scripts/<f>` for every scripts/check-*.mjs, then `node --test scripts/<f>`
-    for every scripts/*.test.mjs, each its own test named by file, all of them even after a red one (default
-    --timeout 300s). With --baseline-tree B, a red item that is red in B/angular-workspace too is RED-KNOWN; only the
+    for every scripts/*.test.mjs, each its own test named by file, all of them even after a red one, 6 at a time
+    (default --timeout 300s). With --baseline-tree B, a red item that is red in B/angular-workspace too is RED-KNOWN; only the
     red items run there, so a green run costs nothing extra. An item B does not have is never RED-KNOWN. B without
     node_modules borrows <T>'s through a symlink for that run and loses it after.
 ai: always a throwaway container; never host uv/pytest. --repo owns the shared Linux ai-service/.venv.
@@ -94,9 +102,12 @@ import os
 import pathlib
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -144,8 +155,12 @@ FE_UNHANDLED_LABEL = "vitest unhandled errors: "
 FE_CHECK_START_RE = re.compile(r"^=== fe-check (\S+)$")
 FE_CHECK_EXIT_RE = re.compile(r"^=== fe-check-exit (\S+) (-?\d+)$")
 FE_CHECK_TAIL = 12
-# WHY: the whole set runs in about 12 s; past 5 minutes something hangs, and the gate must end on its own.
+# WHY: the whole set runs in about 10 s; past 5 minutes something hangs, and the gate must end on its own.
 FE_CHECKS_WALL = "300s"
+FE_CHECKS_RUNNER = pathlib.Path(__file__).resolve().parent / "_fechecks.py"
+# WHY 6: one after another the 27 items took 19 s (12-11); the slowest alone takes 8 s, so more than a handful
+# at once buys nothing and only adds node processes.
+FE_CHECKS_JOBS = 6
 # WHY: a whole-project `ng test` starts cpu-1 vitest workers (17 on the 18-core machine, about 6 GB). Five at once
 # (12-11: four fix slices of one session plus one receive) took 650-800 s each against 200 s alone and 10-109
 # tests per run died on the 5 s test timeout, so every result was thrown away. One at a time, five runs take
@@ -156,6 +171,18 @@ FE_WHOLE = ("fe", 1, "1800")
 # file (14 for a 14-file directory, probed 12-11), so 3 slots x 4 workers bounds what rides beside a whole run.
 FE_NARROW = ("fe-narrow", 3, "300")
 FE_NARROW_WORKERS = "4"
+# WHY: in `go --all` every package was done by 270 s except ./cmd/server, whose tests run one after another for
+# 390-670 s (12-11, 31 runs); the whole run, and every docker slot it holds, waited on that one binary.
+# ./internal/worker (230-270 s) is the next longest. (package, slices) in the order they are sliced.
+GO_ALL_SHARDS = (("./cmd/server", 4), ("./internal/worker", 3))
+# INVARIANT: slices are taken out of the main run's -p, so the number of test binaries (each with its own postgres
+# container in the 12 GB docker VM) running at once stays what a plain `go test ./...` starts: one per CPU.
+GO_SHARD_MIN_P = 4
+GO_LIST_WALL_S = 300
+SHARD_NAME_RE = re.compile(r"^\w+$")
+GO_ALL_WAIT = "1800"
+# WHY: the wait dockerslot.py gives a single slot by default.
+GO_INTEG_WAIT = "300"
 KNOWN_UNHANDLED_RE = re.compile(r"^unhandled\s+([1-9]\d*)\s+(\S+)\s+::\s+(\S.*)$")
 COUNT_RE = re.compile(r"(\d+) (failed|passed|skipped|todo|errors?|deselected|xfailed|xpassed)\b")
 PYTEST_END_RE = re.compile(r"\bin \d+(\.\d+)?s\b|no tests ran")
@@ -220,6 +247,7 @@ def _build_parser():
     go.add_argument("--build", action="store_true")
     go.add_argument("--vet", action="store_true")
     go.add_argument("--max-wait", dest="max_wait")
+    go.add_argument("--no-shard", dest="no_shard", action="store_true")
     for name in ("fe", "fe-build"):
         p = mode(name)
         p.add_argument("--project", required=True, choices=("frontend", "admin"))
@@ -591,11 +619,9 @@ def fe_check_items(ws, required=True):
 
 
 def fe_checks_argv(items):
-    """One sh run of every item; each is framed by start and exit markers so one red item cannot hide the next."""
-    body = "".join(f"run {shlex.quote(n)} {' '.join(shlex.quote(a) for a in argv)}\n" for n, argv in items)
-    script = ('run() { n=$1; shift; printf "=== fe-check %s\\n" "$n"; "$@"; '
-              'printf "=== fe-check-exit %s %s\\n" "$n" "$?"; }\n') + body
-    return ["sh", "-c", script]
+    """One run of every item, FE_CHECKS_JOBS at a time; each is framed by start and exit markers so one red item
+    cannot hide the next."""
+    return [sys.executable, str(FE_CHECKS_RUNNER), str(FE_CHECKS_JOBS), json.dumps(items)]
 
 
 def parse_fe_checks(path, rc, names):
@@ -627,7 +653,7 @@ def parse_fe_checks(path, rc, names):
         lines = [_short(x) for x in outputs[name] if x.strip()]
         res.failures.append({"name": name, "lines": lines[-FE_CHECK_TAIL:] or [f"exit {code} with no output"]})
     if _died_of_signal(rc) and not res.incomplete:
-        res.incomplete.append(f"sh killed (rc={rc})")
+        res.incomplete.append(f"runner killed (rc={rc})")
     return res
 
 
@@ -909,7 +935,7 @@ def _duration_seconds(text):
 
 
 def go_argv(ns, tree):
-    """The full command for go mode, dockerslot wrapper included."""
+    """The go command for go mode. A run that needs docker holds its slot in this process (slot_plan)."""
     backend = os.path.join(tree, "backend-golang")
     integ = ns.integ or ns.all
     if ns.build:
@@ -935,15 +961,184 @@ def go_argv(ns, tree):
     if ns.overlay:
         cmd += ["-overlay", ns.overlay]
     cmd += [_norm_pkg(backend, tree, p) for p in ns.pkg] or ["./..."]
-    if not integ or ns.build or ns.vet:
-        return cmd
-    # WHY --no-sweep: this process sweeps itself, so the count lands in the summary.
-    slot = [sys.executable, str(DOCKERSLOT), "--no-sweep"]
-    if ns.all:
-        slot += ["--all", "--max-wait", ns.max_wait or "1800"]
-    elif ns.max_wait:
-        slot += ["--max-wait", ns.max_wait]
-    return slot + ["--"] + cmd
+    return cmd
+
+
+def _docker_tests(ns):
+    return ns.mode == "go" and (ns.integ or ns.all) and not (ns.build or ns.vet)
+
+
+def _shard_filters(names, n):
+    """Flags for each of up to n slices of a test binary: slice i runs every n-th top-level name."""
+    n = max(1, min(n, len(names)))
+    if n == 1:
+        return [[]]
+    groups = [names[i::n] for i in range(n)]
+    # INVARIANT: the last slice is whatever the others do not name (-test.skip), never a list of its own, so a
+    # test the listing missed still runs in exactly one slice.
+    named = [x for g in groups[:-1] for x in g]
+    return [["-test.run", f"^({'|'.join(g)})$"] for g in groups[:-1]] + [["-test.skip", f"^({'|'.join(named)})$"]]
+
+
+def _go_test_names(binary, cwd):
+    """Top-level names a test binary would run, or None when it cannot say."""
+    try:
+        r = subprocess.run([binary, "-test.list", ".*"], cwd=cwd, env=_child_env(cwd), capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=GO_LIST_WALL_S)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    # WHY the filter: names go into a regexp unescaped; anything that is not a plain identifier stays out of the
+    # lists and so runs in the last slice.
+    return [x for x in r.stdout.split() if SHARD_NAME_RE.match(x)]
+
+
+def go_shard_plan(ns, tree):
+    """How `go --all` is split, or None when it runs as one plain `go test`.
+
+    {"rest": packages the main `go test` runs, "p": its -p, "sliced": [(./pkg, import path, slices)]}"""
+    if not (ns.mode == "go" and ns.all) or ns.build or ns.vet or ns.pkg or ns.run or ns.no_shard:
+        return None
+    backend = os.path.join(tree, "backend-golang")
+    module = _go_module(backend)
+    seen, wanted = set(), []
+    for rel, n in GO_ALL_SHARDS:
+        base = os.path.basename(rel)
+        # WHY the base name: `go test -c -o dir/` names each binary after it.
+        if n > 1 and base not in seen and os.path.isdir(os.path.join(backend, rel)):
+            seen.add(base)
+            wanted.append((rel, n))
+    p = (os.cpu_count() or 1) - sum(n for _, n in wanted)
+    if not module or not wanted or p < GO_SHARD_MIN_P:
+        return None
+    try:
+        r = subprocess.run(["go", "list", "-tags", "integration", "./..."], cwd=backend, env=_child_env(backend),
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=GO_LIST_WALL_S)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    # WHY None: whatever broke the listing breaks the plain run too, and that run reports it as a build failure.
+    if r.returncode != 0:
+        return None
+    pkgs = r.stdout.split()
+    sliced = [(rel, f"{module}/{rel[2:]}", n) for rel, n in wanted if f"{module}/{rel[2:]}" in pkgs]
+    if not sliced:
+        return None
+    taken = {imp for _, imp, _ in sliced}
+    return {"rest": [x for x in pkgs if x not in taken], "p": p, "sliced": sliced}
+
+
+def _merge_results(parts):
+    res = Result()
+    res.packages = {}
+    texts = []
+    for label, part in parts:
+        res.passed += part.passed
+        res.failed += part.failed
+        res.skipped += part.skipped
+        res.failures += part.failures
+        res.passed_names |= part.passed_names
+        res.seen_names |= part.seen_names
+        res.incomplete += part.incomplete
+        res.reasons += [x for x in part.reasons if x not in res.reasons]
+        res.no_tests += part.no_tests
+        res.build += part.build
+        res.notes += part.notes
+        for key, count in (part.packages or {}).items():
+            res.packages[key] = res.packages.get(key, 0) + count
+        texts.append(f"=== {label} ===\n{part.text}")
+    res.text = "\n".join(texts)
+    return res
+
+
+def run_go_shards(ns, tree, plan, raw):
+    """Run a split `go --all`; returns (rc, stop reason, merged Result, summary rows)."""
+    backend = os.path.join(tree, "backend-golang")
+    module = _go_module(backend)
+    base = go_argv(ns, tree)
+    timeout = base[base.index("-timeout") + 1]
+    bindir = tempfile.mkdtemp(prefix="gate-shard-")
+    build_cmd = ["go", "test", "-c", "-tags", "integration"] + (["-race"] if ns.race else [])
+    if ns.overlay:
+        build_cmd += ["-overlay", ns.overlay]
+    build_cmd += ["-o", bindir + os.sep] + [rel for rel, _, _ in plan["sliced"]]
+    jobs = []
+
+    def job(label, argv, cwd):
+        j = {"label": label, "argv": argv, "cwd": cwd, "raw": pathlib.Path(f"{raw}.{len(jobs)}"), "rc": None,
+             "stop": None, "error": None, "seconds": 0.0}
+        jobs.append(j)
+        return j
+
+    def run(j):
+        t0 = time.monotonic()
+        try:
+            j["rc"], j["stop"] = _execute(j["argv"], j["cwd"], j["raw"], None)
+        except ToolError as e:
+            j["error"] = str(e)
+        j["seconds"] = round(time.monotonic() - t0, 1)
+
+    main = job("rest", base[:-1] + ["-p", str(plan["p"])] + plan["rest"], backend) if plan["rest"] else None
+    build = job("build", build_cmd, backend)
+    slices, missing = [], []
+
+    def chain():
+        # WHY one build for every slice: N `go test` of one package would compile and link it N times at once.
+        run(build)
+        if build["rc"] != 0 or build["stop"] or build["error"]:
+            return
+        threads = []
+        for rel, imp, n in plan["sliced"]:
+            binary = os.path.join(bindir, os.path.basename(rel) + ".test")
+            cwd = os.path.join(backend, rel[2:])
+            if not os.path.isfile(binary):
+                missing.append(rel)
+                continue
+            filters = _shard_filters(_go_test_names(binary, cwd) or [], n)
+            for i, flags in enumerate(filters, 1):
+                # WHY these flags: they are what `go test -json` passes its test binaries; cwd is the package
+                # directory for the same reason.
+                j = job(f"slice {i}/{len(filters)} of {rel}",
+                        ["go", "tool", "test2json", "-p", imp, "-t", binary, "-test.v=test2json", "-test.count=1",
+                         "-test.paniconexit0", f"-test.timeout={timeout}"] + flags, cwd)
+                j["pkg"] = rel
+                slices.append(j)
+                t = threading.Thread(target=run, args=(j,))
+                t.start()
+                threads.append(t)
+        for t in threads:
+            t.join()
+
+    side = threading.Thread(target=chain)
+    side.start()
+    try:
+        if main:
+            run(main)
+    finally:
+        side.join()
+    try:
+        errors = [j["error"] for j in jobs if j["error"]]
+        if errors:
+            raise ToolError(errors[0])
+        parts = [(f"{j['label']} (rc={j['rc']}, {j['seconds']:g}s)", parse_go_stream(str(j["raw"]), j["rc"], (), (), module))
+                 for j in ([main] if main else []) + slices]
+        res = _merge_results(parts)
+        if build["rc"] != 0 and not build["stop"]:
+            res.build += [x for x in _read_clean(build["raw"]).splitlines() if x.strip() and not x.startswith("go: downloading")] \
+                or [f"go test -c exited rc={build['rc']}"]
+        res.incomplete += [f"{rel}: go test -c built no test binary" for rel in missing]
+    finally:
+        for j in jobs:
+            j["raw"].unlink(missing_ok=True)
+        shutil.rmtree(bindir, ignore_errors=True)
+    stop = next((j["stop"] for j in jobs if j["stop"]), None)
+    rc = next((j["rc"] for j in jobs if j["rc"]), 0)
+    rows = [{"pkg": rel, "slices": [j["seconds"] for j in slices if j["pkg"] == rel]} for rel, _, _ in plan["sliced"]]
+    took = ", ".join(f"{r['pkg']} x{len(r['slices'])} ({' '.join(f'{s:g}s' for s in r['slices'])})" for r in rows if r["slices"])
+    res.notes.append(f"sliced: {took}; build {build['seconds']:g}s; "
+                     f"rest -p {plan['p']} {main['seconds'] if main else 0:g}s")
+    return rc, stop, res, {"p": plan["p"], "build_seconds": build["seconds"],
+                           "rest_seconds": main["seconds"] if main else None, "sliced": rows}
 
 
 def _validate_go(ns, tree):
@@ -1397,35 +1592,42 @@ def clean_docker(ns):
     return lines
 
 
-def fe_slot_plan(ns):
-    """None for a mode that takes no fe slot, else (pool, slots, max wait seconds, env for the run)."""
-    if ns.mode not in ("fe", "fe-build"):
+def slot_plan(ns):
+    """None for a mode that queues nowhere in this process, else (pool, slots, max wait seconds, whether it takes
+    every slot, env for the run)."""
+    if _docker_tests(ns):
+        pool, slots = dockerslot.DEFAULT_POOL, int(os.environ.get("DOCKERSLOT_SLOTS") or dockerslot.DEFAULT_SLOTS)
+        default_wait, take_all, env = GO_ALL_WAIT if ns.all else GO_INTEG_WAIT, ns.all, {}
+    elif ns.mode in ("fe", "fe-build"):
+        narrow = ns.mode == "fe-build" or bool(ns.include)
+        pool, slots, default_wait = FE_NARROW if narrow else FE_WHOLE
+        take_all, env = False, {"VITEST_MAX_WORKERS": FE_NARROW_WORKERS} if ns.mode == "fe" and narrow else {}
+    else:
         return None
-    narrow = ns.mode == "fe-build" or bool(ns.include)
-    pool, slots, default_wait = FE_NARROW if narrow else FE_WHOLE
     try:
         max_wait = float(ns.max_wait or default_wait)
     except ValueError:
         raise ToolError(f"--max-wait: want seconds, got {ns.max_wait}")
-    env = {"VITEST_MAX_WORKERS": FE_NARROW_WORKERS} if ns.mode == "fe" and narrow else {}
-    return pool, slots, max_wait, env
+    return pool, slots, max_wait, take_all, env
 
 
-def _hold_fe_slot(ns, tree, plan):
+def _hold_slot(ns, tree, plan):
     """(held fds or None, seconds waited, why it gave up). The caller releases the fds."""
-    pool, slots, max_wait, _ = plan
+    pool, slots, max_wait, take_all, _ = plan
     d = dockerslot.slot_dir()
     d.mkdir(parents=True, exist_ok=True)
-    who = ["gate.py", ns.mode, "--project", ns.project, "--tree", tree]
+    what = ["--all"] if take_all else ["--project", ns.project] if ns.mode != "go" else ["--integ"] + ns.pkg
+    who = ["gate.py", ns.mode] + what + ["--tree", tree]
     t0 = time.monotonic()
     # WHY announce=False: recv.py and mutate.py run gates in their own process and own what they print.
-    held = dockerslot.acquire(d, pool, slots, False, max_wait, who, stop=lambda: _stop_reason is not None,
+    held = dockerslot.acquire(d, pool, slots, take_all, max_wait, who, stop=lambda: _stop_reason is not None,
                               announce=False)
     waited = round(time.monotonic() - t0, 1)
     if held is not None:
         return held, waited, []
     busy = dockerslot.holders(d, pool, slots)
-    return None, waited, [f"gave up after {waited:g}s waiting for a {pool} slot; {len(busy)}/{slots} busy"] + busy
+    want = f"every {pool} slot" if take_all else f"a {pool} slot"
+    return None, waited, [f"gave up after {waited:g}s waiting for {want}; {len(busy)}/{slots} busy"] + busy
 
 
 def _prepare(ns):
@@ -1495,7 +1697,8 @@ def _write_outputs(out, summary, res, stop):
 
 def _slot_wait_lines(s):
     waited = s.get("slot_wait") or 0
-    return [f"fe slot: waited {waited:g}s"] if waited >= 1 else []
+    pool = "docker" if s["mode"] == "go" else "fe"
+    return [f"{pool} slot: waited {waited:g}s"] if waited >= 1 else []
 
 
 def _first_line(s):
@@ -1719,7 +1922,7 @@ def _run_gate(ns):
         return _run_lint(ns)
     _load_known_red(ns.known_red)
     mode, cmd, cwd, parse, wall = _prepare(ns)
-    plan = fe_slot_plan(ns)
+    plan = slot_plan(ns)
     tree = os.path.realpath(ns.tree)
     known_file, from_tree = _tree_known_red(ns, tree)
     known_list = _load_known_red(known_file)
@@ -1728,7 +1931,7 @@ def _run_gate(ns):
     out.parent.mkdir(parents=True, exist_ok=True)
     raw = pathlib.Path(str(out) + ".raw")
 
-    docker_tests = ns.mode == "go" and (ns.integ or ns.all) and not (ns.build or ns.vet)
+    docker_tests = _docker_tests(ns)
     cleaned, clean_errs = (0 if docker_tests else None), []
 
     def sweep():
@@ -1742,14 +1945,19 @@ def _run_gate(ns):
         sweep()
     held, slot_wait, slot_why, run_env = [], None, [], {}
     if plan:
-        held, slot_wait, slot_why = _hold_fe_slot(ns, tree, plan)
-        run_env = plan[3]
+        held, slot_wait, slot_why = _hold_slot(ns, tree, plan)
+        run_env = plan[4]
     # INVARIANT: the clock starts after the slot is held, so `seconds` and --timeout measure the run, never the queue.
     t0 = time.monotonic()
-    rc, stop = None, None
+    rc, stop, sliced, shards = None, None, None, None
     try:
         if held is not None:
-            rc, stop = _execute(cmd, cwd, raw, wall, run_env)
+            # WHY here: the package list is read once the queue is over, from the tree as the run finds it.
+            split = go_shard_plan(ns, tree)
+            if split:
+                rc, stop, sliced, shards = run_go_shards(ns, tree, split, raw)
+            else:
+                rc, stop = _execute(cmd, cwd, raw, wall, run_env)
     finally:
         # INVARIANT: on every way out of the run, verdict or not. By now the go test has exited, so the
         # containers it started have no owner and go with the rest; a cleanup failure never changes the verdict.
@@ -1760,7 +1968,7 @@ def _run_gate(ns):
     own_note = _remove_own_containers() if ns.mode == "ai" and (stop or _died_of_signal(rc)) else None
 
     slot_gave_up = False
-    if rc == EXIT_SLOT:
+    if rc == EXIT_SLOT and raw.exists():
         with open(raw, encoding="utf-8", errors="replace") as f:
             slot_gave_up = "dockerslot: gave up" in f.read()
     if held is None:
@@ -1779,7 +1987,7 @@ def _run_gate(ns):
         verdict, known = "SLOT-TIMEOUT", None
     else:
         try:
-            res = parse(str(raw), rc)
+            res = sliced or parse(str(raw), rc)
         except ToolError:
             # WHY: keep what the engine printed; the raw file is about to be removed on every other path.
             raw.replace(out)
@@ -1810,7 +2018,7 @@ def _run_gate(ns):
         "failures": res.failures,
         "incomplete": res.incomplete, "reasons": res.reasons, "no_tests": res.no_tests, "build": res.build,
         "notes": res.notes, "run_unmatched": res.run_unmatched, "known_red": known, "known_red_file": known_file,
-        "packages": res.packages,
+        "packages": res.packages, "shards": shards,
         "docker_cleaned": cleaned, "docker_clean_error": "; ".join(clean_errs) or None,
         "out": str(out), "seconds": seconds, "slot_wait": slot_wait, "label": ns.label,
         "cmd": " ".join([f"{k}={v}" for k, v in run_env.items()] + [shlex.quote(c) for c in cmd]),

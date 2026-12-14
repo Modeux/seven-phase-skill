@@ -324,13 +324,35 @@ class GoCommandTest(Harness):
         self.assertEqual(a[-1], "./...")
         self.assertIn("3/3 busy", call["shell"])
 
-    def test_all_waits_up_to_1800s_for_slots(self):
+    def test_all_waits_up_to_1800s_for_every_slot_and_one_package_300s_for_one(self):
         import gate
         ns = gate.parse_args(["go", "--tree", str(self.tree), "--all"])
-        argv = gate.go_argv(ns, str(self.tree))
-        i = argv.index("--max-wait")
-        self.assertEqual(argv[i + 1], "1800")
-        self.assertIn("--all", argv[:i + 2])
+        self.assertEqual(gate.slot_plan(ns)[:4], ("docker", 3, 1800.0, True))
+        ns = gate.parse_args(["go", "--tree", str(self.tree), "--integ", "--pkg", LOGGER])
+        self.assertEqual(gate.slot_plan(ns)[:4], ("docker", 3, 300.0, False))
+
+    def test_queue_for_a_docker_slot_is_not_on_the_clock(self):
+        holder = subprocess.Popen([sys.executable, str(GATE.parent / "dockerslot.py"), "--no-sweep", "--slots", "1", "--",
+                                   sys.executable, "-c", "import time; time.sleep(3)"], env=self.env)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        deadline = time.time() + 10
+        slot = self.tmp / "slots/docker-0.lock"
+        while time.time() < deadline and not (slot.exists() and slot.read_text()):
+            time.sleep(0.05)
+        self.env["DOCKERSLOT_SLOTS"] = "1"
+        self.fake(go=go_replay("go_green"))
+        r = self.gate("go", "--tree", self.tree, "--integ", "--pkg", LOGGER)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        s = self.summary_of(r)
+        self.assertGreaterEqual(s["slot_wait"], 1)
+        self.assertLess(s["seconds"], s["slot_wait"])
+        self.assertRegex(r.stdout, r"(?m)^docker slot: waited \d")
+
+    def test_the_recorded_command_is_the_go_command_itself(self):
+        self.fake(go=go_replay("go_green"))
+        s = self.summary_of(self.gate("go", "--tree", self.tree, "--integ", "--pkg", LOGGER))
+        self.assertTrue(s["cmd"].startswith("go test -json "), s["cmd"])
 
     def test_slot_timeout_passes_75_through(self):
         holder = subprocess.Popen([sys.executable, str(GATE.parent / "dockerslot.py"), "--slots", "1", "--", sys.executable, "-c", "import time; time.sleep(30)"],
@@ -422,6 +444,138 @@ def _alive(pid):
     except OSError:
         return False
     return True
+
+
+SLICE_BIN = "#!/bin/sh\nprintf 'TestA\\nTestB\\nTestC\\nTestD\\nTestE\\nTestF\\nTestG\\nTestH\\nTestI\\n'\n"
+SLICE_NAMES = ["TestA", "TestB", "TestC", "TestD", "TestE", "TestF", "TestG", "TestH", "TestI"]
+MODULE = "deepweave/backend-golang"
+LISTED = [f"{MODULE}/cmd/server", f"{MODULE}/internal/logger", f"{MODULE}/internal/tag", f"{MODULE}/internal/worker"]
+
+
+@unittest.skipUnless((os.cpu_count() or 1) >= 11, "slicing leaves the main run at least 4 of the CPUs")
+class GoAllSlicedTest(Harness):
+    """`go --all` runs ./cmd/server and ./internal/worker as slices of one prebuilt binary each."""
+
+    def setUp(self):
+        super().setUp()
+        for d in ("cmd/server", "internal/worker"):
+            (self.tree / "backend-golang" / d).mkdir(parents=True)
+        (self.tree / "backend-golang/go.mod").write_text(f"module {MODULE}\n\ngo 1.27\n", encoding="utf-8")
+
+    def rules(self, **over):
+        r = {"list": {"text": "\n".join(LISTED) + "\n"},
+             "build": {"emit": {"server.test": SLICE_BIN, "worker.test": SLICE_BIN}},
+             "slice": dict(go_replay("go_green"), shell=[sys.executable, str(GATE.parent / "dockerslot.py"), "--status"]),
+             "rest": go_replay("go_green")}
+        r.update(over)
+        self.fake(go={"argv": [{"has": ["list"], "use": r["list"]}, {"has": ["test", "-c"], "use": r["build"]},
+                               {"has": ["tool", "test2json", "-test.skip"], "use": r.get("last", r["slice"])},
+                               {"has": ["tool", "test2json"], "use": r["slice"]}], **r["rest"]})
+
+    def go_calls(self, *has):
+        return [c for c in self.calls("go") if all(t in c["argv"] for t in has)]
+
+    def all(self, *args):
+        return self.gate("go", "--tree", self.tree, "--all", *args)
+
+    def test_heavy_packages_run_as_slices_of_one_build_beside_the_rest(self):
+        self.rules()
+        r = self.all()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rest = self.go_calls("test", "-json")
+        self.assertEqual(len(rest), 1)
+        a = rest[0]["argv"]
+        self.assertEqual(a[-2:], [LISTED[1], LISTED[2]])
+        self.assertEqual(a[a.index("-p") + 1], str(os.cpu_count() - 7))
+        self.assertEqual(a[a.index("-timeout") + 1], "2400s")
+        builds = self.go_calls("test", "-c")
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(builds[0]["argv"][-2:], ["./cmd/server", "./internal/worker"])
+        self.assertEqual(builds[0]["argv"][builds[0]["argv"].index("-tags") + 1], "integration")
+        slices = self.go_calls("tool", "test2json")
+        back = str(self.tree / "backend-golang")
+        self.assertEqual(sorted(c["cwd"] for c in slices), [back + "/cmd/server"] * 4 + [back + "/internal/worker"] * 3)
+        for c in slices:
+            self.assertIn("-test.timeout=2400s", c["argv"])
+            self.assertIn("3/3 busy", c["shell"])
+        want = count_go_events("go_green", "pass") * 8
+        self.assertRegex(r.first, rf"^GATE go GREEN pass={want} fail=0 ")
+        s = self.summary_of(r)
+        self.assertEqual([(x["pkg"], len(x["slices"])) for x in s["shards"]["sliced"]],
+                         [("./cmd/server", 4), ("./internal/worker", 3)])
+        self.assertTrue(s["cmd"].endswith(" ./..."), s["cmd"])
+        self.assertEqual(s["packages"], {"./internal/logger": want})
+        self.assertRegex(r.stdout, r"(?m)^sliced: ./cmd/server x4 ")
+
+    def test_every_listed_name_runs_in_one_slice_and_the_last_takes_whatever_is_left(self):
+        self.rules()
+        self.all()
+        server = [c["argv"] for c in self.go_calls("tool", "test2json") if c["cwd"].endswith("cmd/server")]
+        runs = [a[a.index("-test.run") + 1] for a in server if "-test.run" in a]
+        skips = [a[a.index("-test.skip") + 1] for a in server if "-test.skip" in a]
+        self.assertEqual((len(runs), len(skips)), (3, 1))
+        self.assertEqual([a for a in server if "-test.run" in a and "-test.skip" in a], [])
+        named = [n for pat in runs for n in pat[2:-2].split("|")]
+        self.assertEqual(sorted(named), sorted(set(named)))
+        self.assertEqual(sorted(skips[0][2:-2].split("|")), sorted(named))
+        self.assertLess(set(named), set(SLICE_NAMES))
+        self.assertGreaterEqual(len(named), 6)
+
+    def test_fewer_names_than_slices_never_leaves_a_slice_running_everything_twice(self):
+        import gate
+        self.assertEqual(gate._shard_filters([], 4), [[]])
+        self.assertEqual(gate._shard_filters(["TestA"], 4), [[]])
+        self.assertEqual(gate._shard_filters(["TestA", "TestB"], 4), [["-test.run", "^(TestA)$"], ["-test.skip", "^(TestA)$"]])
+
+    def test_a_slice_whose_binary_dies_makes_the_run_incomplete(self):
+        self.rules(last=go_replay("go_binary_killed"))
+        r = self.all()
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn(" INCOMPLETE ", r.first)
+
+    def test_a_red_test_in_one_slice_is_red(self):
+        self.rules(last=go_replay("go_red"))
+        r = self.all()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(" RED ", r.first)
+        self.assertIn("TestZZFail", self.summary_of(r)["failed"])
+
+    def test_a_slice_build_that_fails_is_a_build_failure_and_starts_no_slice(self):
+        self.rules(build={"text": "# deepweave/backend-golang/cmd/server\ncmd/server/x_test.go:3:1: syntax error\n", "rc": 1})
+        r = self.all()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(" BUILD-FAIL ", r.first)
+        self.assertIn("syntax error", r.stdout)
+        self.assertEqual(self.go_calls("tool", "test2json"), [])
+
+    def test_a_package_the_build_left_without_a_binary_is_incomplete(self):
+        self.rules(build={"emit": {"server.test": SLICE_BIN}})
+        r = self.all()
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn("./internal/worker: go test -c built no test binary", self.summary_of(r)["incomplete"])
+
+    def test_a_narrowed_or_opted_out_run_is_one_plain_go_test(self):
+        for extra in (["--no-shard"], ["--run", "TestNewHandler_TextAddSource"], ["--pkg", "./cmd/server"]):
+            with self.subTest(extra):
+                self.rules()
+                self.log_path.unlink(missing_ok=True)
+                self.all(*extra)
+                self.assertEqual([c["argv"][:2] for c in self.calls("go")], [["test", "-json"]])
+
+    def test_a_package_list_that_cannot_be_read_falls_back_to_the_plain_run(self):
+        self.rules(list={"text": "pattern ./...: directory prefix . does not contain main module\n", "rc": 1})
+        r = self.all()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([c["argv"][:2] for c in self.calls("go")], [["list", "-tags"], ["test", "-json"]])
+        self.assertEqual(self.calls("go")[-1]["argv"][-1], "./...")
+
+    def test_temporary_binaries_and_raw_streams_are_gone_afterwards(self):
+        self.rules()
+        r = self.all()
+        builds = self.go_calls("test", "-c")[0]["argv"]
+        self.assertFalse(os.path.exists(builds[builds.index("-o") + 1]))
+        out = pathlib.Path(self.summary_of(r)["out"])
+        self.assertEqual(sorted(p.name for p in out.parent.iterdir() if ".raw" in p.name), [])
 
 
 class OutputShapeTest(Harness):
@@ -1784,6 +1938,21 @@ class FeChecksTest(Harness):
         s = self.summary_of(r)
         self.assertEqual(s["failed"], ["check-a.mjs"])
         self.assertIn("drift: site gone", s["failures"][0]["lines"][-1])
+
+    def test_items_run_side_by_side_and_report_in_name_order(self):
+        # WHY: each waits for the other's marker, so both are green only when they were running at the same time.
+        meet = ("import fs from 'node:fs';\nconst me = process.argv[1];\n"
+                "const other = me.includes('check-a') ? me.replace('check-a', 'check-b') : me.replace('check-b', 'check-a');\n"
+                "fs.writeFileSync(me + '.started', '');\nconst until = Date.now() + 20000;\n"
+                "while (!fs.existsSync(other + '.started')) {\n"
+                "  if (Date.now() > until) { console.error('alone'); process.exit(1); }\n"
+                "  await new Promise((r) => setTimeout(r, 20));\n}\nconsole.log('met ' + me.slice(-11));\n")
+        self.scripts(self.tree, **{"check_a.mjs": meet, "check_b.mjs": meet})
+        r = self.checks()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        text = pathlib.Path(self.summary_of(r)["out"]).read_text(encoding="utf-8")
+        blocks = re.findall(r"(?m)^=== fe-check (\S+)\nmet (\S+)\n=== fe-check-exit (\S+) 0$", text)
+        self.assertEqual(blocks, [("check-a.mjs", "check-a.mjs", "check-a.mjs"), ("check-b.mjs", "check-b.mjs", "check-b.mjs")])
 
     def test_all_green_counts_each_file(self):
         self.scripts(self.tree, **{"check_a.mjs": CHECK_GREEN, "x.test.mjs": NODE_TEST_GREEN})
