@@ -1138,5 +1138,173 @@ class AwaitTest(MutateHarness):
         self.assertTrue(r.stdout.startswith("MUTATE TOOL-ERROR"), r.stdout)
 
 
+GO_NARROW = "--run ^Test"  # matches tests that run in both the go_green and the go_red replay
+FE_WHOLE = "fe --project frontend"
+FE_NARROW = "--include projects/frontend/src/app/site-content.spec.ts"
+
+
+class NarrowTest(MutateHarness):
+    """`narrow:` runs a subset of `test:` first: a kill there stands, a miss goes to `test:` itself."""
+
+    def narrow_block(self, name="N-a", narrow=GO_NARROW, test=GO_TEST, path=GO_REL, old='"ORIGINAL"', new='"MUTANT"'):
+        return (f"=== {name} flips the value\ntest: {test}\nnarrow: {narrow}\nfile: {path}\n"
+                f"<<<<<<< old\n{old}\n=======\n{new}\n>>>>>>> new\n")
+
+    def fake_go(self, subset_mutant, whole_mutant):
+        def on_mutant(fixture):
+            return [{"path": str(self.go_file), "contains": "MUTANT", "use": go_replay(fixture)}]
+        self.fake(go={"argv": [{"has": ["-run"], "use": {"when": on_mutant(subset_mutant), **go_replay("go_green")}}],
+                      "when": on_mutant(whole_mutant), **go_replay("go_green")})
+
+    def go_tests(self):
+        """(subset runs, whole-package runs) of `go test`, in call order."""
+        runs = [c["argv"] for c in self.calls("go") if c["argv"][:1] == ["test"]]
+        return [a for a in runs if "-run" in a], [a for a in runs if "-run" not in a]
+
+    def narrow_line(self, text):
+        return next((x for x in text.splitlines() if x.startswith("NARROW ")), "")
+
+    def test_narrow_may_only_add_a_filter_to_a_test_line_that_has_none(self):
+        import mutate
+        ms = mutate.load_manifest(self.manifest(self.narrow_block()))
+        self.assertEqual(ms[0].narrow, GO_TEST.split() + ["--run", "^Test"])
+        p = self.fresh_out("m.json")
+        p.write_text(json.dumps({"test": FE_WHOLE, "mutations": [
+            {"name": "J-a", "narrow": FE_NARROW, "files": [{"path": FE_REL, "old": "o", "new": "n"}]}]}), encoding="utf-8")
+        self.assertEqual(mutate.load_manifest(p)[0].narrow, FE_WHOLE.split() + FE_NARROW.split())
+        ai_whole = f"ai --repo {self.repo}"
+        ai = mutate.load_manifest(self.manifest(self.narrow_block(test=ai_whole, narrow="tests/test_config.py", path=PY_REL)))
+        self.assertEqual(ai[0].narrow, ai_whole.split() + ["tests/test_config.py"])
+        fe = {"test": FE_WHOLE, "path": FE_REL, "old": "'ORIGINAL'", "new": "'MUTANT'"}
+        bad = {
+            "before any mutation": f"narrow: {GO_NARROW}\n" + self.go_block(),
+            "twice in one mutation": self.narrow_block().replace("file:", f"narrow: {GO_NARROW}\nfile:", 1),
+            "unclosed quote": self.narrow_block(narrow="--run '^TestA"),
+            "adds nothing": self.narrow_block(narrow=""),
+            "go test already picks tests": self.narrow_block(test=f"{GO_TEST} --run TestNewHandler"),
+            "fe test already picks specs": self.narrow_block(**{**fe, "test": FE_TEST}, narrow=FE_NARROW),
+            "changes more than the filter": self.narrow_block(narrow=f"{GO_NARROW} --race"),
+            "another mode's filter": self.narrow_block(narrow=FE_NARROW),
+            "a flag mutate.py owns": self.narrow_block(narrow=f"{GO_NARROW} --out /x"),
+            "fe spec of another project": self.narrow_block(**fe, narrow="--include projects/admin/src/app/x.spec.ts"),
+            "fe path that climbs out": self.narrow_block(**fe, narrow="--include projects/frontend/../admin/x.spec.ts"),
+            "fe directory": self.narrow_block(**fe, narrow="--include projects/frontend/src/app"),
+            "fe .test.ts file": self.narrow_block(**fe, narrow="--include projects/frontend/src/app/x.test.ts"),
+            "ai test already picks paths": self.narrow_block(test=f"{ai_whole} tests", narrow="tests/test_config.py", path=PY_REL),
+            "ai path outside tests/": self.narrow_block(test=ai_whole, narrow="tests/../app/x.py", path=PY_REL),
+            "ai file pytest would not collect": self.narrow_block(test=ai_whole, narrow="tests/memory_spec.py::test_a", path=PY_REL),
+        }
+        for label, body in bad.items():
+            with self.subTest(label):
+                out = self.fresh_out()
+                r = self.mutate(self.manifest(body), out=out)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertTrue(r.stdout.startswith("MUTATE TOOL-ERROR"), r.stdout)
+                # WHY: an awaiter reads only the summary; a crash would leave none and read as a killed run.
+                self.assertIn("tool_error", json.loads(pathlib.Path(str(out) + ".summary.json").read_text(encoding="utf-8")))
+        p.write_text(json.dumps({"test": GO_TEST, "mutations": [
+            {"name": "J-b", "narrow": True, "files": [{"path": GO_REL, "old": "o", "new": "n"}]}]}), encoding="utf-8")
+        self.assertEqual(self.mutate(p).returncode, 2)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_subset_kill_stands_after_the_first_one_per_test_line_is_rerun_on_it(self):
+        self.fake_go(subset_mutant="go_red", whole_mutant="go_red")
+        body = self.narrow_block("N-a") + self.narrow_block("N-b", old="package logger", new="package logger // MUTANT")
+        r = self.mutate(self.manifest(body))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("KILLED=2 SURVIVED=0 INVALID=0", r.stdout.splitlines()[0])
+        subset, whole = self.go_tests()
+        # one shared unmutated subset run and both mutants; test: unmutated once and N-a's mutant, never N-b's
+        self.assertEqual((len(subset), len(whole)), (3, 2))
+        self.assertEqual(r.stdout.splitlines()[1], "NARROW tried=2 killed=2 fell_back=0 invalid=0 checked=1 disagreed=0")
+
+    def test_a_subset_kill_the_test_line_does_not_repeat_is_its_verdict(self):
+        self.fake_go(subset_mutant="go_red", whole_mutant="go_green")
+        r = self.mutate(self.manifest(self.narrow_block()))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("KILLED=0 SURVIVED=1 INVALID=0", r.stdout.splitlines()[0])
+        self.assertEqual(self.narrow_line(r.stdout),
+                         "NARROW tried=1 killed=1 fell_back=0 invalid=0 checked=1 disagreed=1; test: disagreed: N-a")
+
+    def test_a_miss_in_the_subset_is_decided_by_the_test_line(self):
+        self.fake_go(subset_mutant="go_green", whole_mutant="go_red")
+        r = self.mutate(self.manifest(self.narrow_block()))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("KILLED=1 SURVIVED=0 INVALID=0", r.stdout.splitlines()[0])
+        subset, whole = self.go_tests()
+        self.assertEqual((len(subset), len(whole)), (2, 2))  # each command proves itself green unmutated first
+        line = self.narrow_line(r.stdout)
+        self.assertEqual(line, "NARROW tried=1 killed=0 fell_back=1 invalid=0 checked=0 disagreed=0; decided by test: N-a")
+        row = json.loads(pathlib.Path(str(self.out) + ".summary.json").read_text(encoding="utf-8"))["mutations"][0]
+        self.assertEqual((row["result"], row["narrow_result"], row["fell_back"], row["narrow"]),
+                         ("KILLED", "SURVIVED", True, "--run '^Test'"))
+        self.assertEqual(self.narrow_line(self.run_tool(MUTATE, "--await", self.out).stdout), line)
+
+    def test_a_subset_that_judged_nothing_hands_the_mutant_to_the_test_line(self):
+        cases = {"not green unmutated": ("go_red", "--run ^TestNoSuchName", (1, 2)),
+                 "ran no test on the mutant": ("go_all_skip", GO_NARROW, (2, 2))}
+        for label, (subset_mutant, narrow, runs) in cases.items():
+            with self.subTest(label):
+                self.log_path.write_text("", encoding="utf-8")
+                self.fake_go(subset_mutant=subset_mutant, whole_mutant="go_red")
+                out = self.fresh_out()
+                r = self.mutate(self.manifest(self.narrow_block(narrow=narrow)), out=out)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(tuple(map(len, self.go_tests())), runs)
+                self.assertTrue(self.narrow_line(r.stdout).startswith("NARROW tried=1 killed=0 fell_back=1 invalid=0"), r.stdout)
+
+    def test_a_mutant_that_breaks_the_subset_run_is_invalid_without_a_second_run(self):
+        self.fake_go(subset_mutant="go_compile_error", whole_mutant="go_red")
+        r = self.mutate(self.manifest(self.narrow_block()))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("KILLED=0 SURVIVED=0 INVALID=1", r.stdout.splitlines()[0])
+        self.assertEqual(self.go_tests()[1], [])
+        self.assertEqual(self.narrow_line(r.stdout), "NARROW tried=1 killed=0 fell_back=0 invalid=1 checked=0 disagreed=0")
+
+    def test_an_interrupt_after_a_subset_miss_is_invalid_not_the_subsets_survived(self):
+        import mutate
+        m = mutate.load_manifest(self.manifest(self.narrow_block()))[0]
+        runner = mutate.Runner(None, mutate.Tree(str(self.wt)), self.out)
+        tried = []
+
+        def subset_survives_then_a_signal_lands(m, entries, test, out_name):
+            tried.append(out_name)
+            runner.stop = "interrupted by SIGTERM"
+            return "SURVIVED", [], "gate GREEN", None, True
+        runner.attempt = subset_survives_then_a_signal_lands
+        row = runner.process(m)
+        self.assertEqual(tried, ["N-a.narrow"])
+        self.assertEqual((row["result"], row["fell_back"]), ("INVALID", False))
+        self.assertEqual(mutate._narrow_lines([row]), ["NARROW tried=1 killed=0 fell_back=0 invalid=1 checked=0 disagreed=0"])
+
+    def test_a_subset_stopped_only_by_listed_unhandled_errors_hands_the_mutant_to_the_test_line(self):
+        # WHY: gate.py checks the project's whole known-unhandled list even on an --include run.
+        def on_mutant(fixture):
+            return [{"path": str(self.fe_file), "contains": "MUTANT", "use": text_replay(fixture)}]
+        self.fake(npx={"argv": [{"has": ["--include"], "use": {"when": on_mutant("fe_unhandled"), **text_replay("fe_green")}}],
+                       "when": on_mutant("fe_red"), **text_replay("fe_green")})
+        r = self.mutate(self.manifest(self.narrow_block("F-a", narrow=FE_NARROW, test=FE_WHOLE, path=FE_REL,
+                                                        old="'ORIGINAL'", new="'MUTANT'")))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.narrow_line(r.stdout).startswith("NARROW tried=1 killed=0 fell_back=1"), r.stdout)
+
+    def test_an_in_tree_retry_writes_and_restores_the_mutant_for_each_run(self):
+        def replay(fixture):
+            return {**text_replay(fixture), "shell": ["cat", str(self.fe_file)]}
+
+        def on_mutant(fixture):
+            return [{"path": str(self.fe_file), "contains": "MUTANT", "use": replay(fixture)}]
+        self.fake(npx={"argv": [{"has": ["--include"], "use": {"when": on_mutant("fe_green"), **replay("fe_green")}}],
+                       "when": on_mutant("fe_red"), **replay("fe_green")})
+        r = self.mutate(self.manifest(self.narrow_block("F-a", narrow=FE_NARROW, test=FE_WHOLE, path=FE_REL,
+                                                        old="'ORIGINAL'", new="'MUTANT'")))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("KILLED=1", r.stdout.splitlines()[0])
+        runs = [("--include" in c["argv"], "MUTANT" in c["shell"]) for c in self.calls("npx")]
+        self.assertEqual(runs, [(True, False), (True, True), (False, False), (False, True)])
+        self.assertEqual(sha(self.fe_file), self.orig_fe)
+        self.assert_clean_tree()
+
+
 if __name__ == "__main__":
     unittest.main()

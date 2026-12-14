@@ -41,6 +41,7 @@ manifest 是純文字（`test:` 可放檔頭當預設），同一突變可有多
 ```
 test: go --pkg ./internal/x
 === M-a 描述
+narrow: --run ^TestA --run ^TestB
 file: backend-golang/internal/x/a.go
 <<<<<<< old
 原文（在檔中必須恰好出現 1 次）
@@ -49,6 +50,7 @@ file: backend-golang/internal/x/a.go
 >>>>>>> new
 ```
 - 結果：`RED`＝KILLED；`GREEN`／`RED-KNOWN`＝SURVIVED；其餘（沒編譯過、old 不唯一、基線不綠）＝INVALID。exit：0 全 KILLED；1 有 SURVIVED；2 有 INVALID 或工具錯誤。
+- `narrow:`（選填，寫在單一突變底下，只寫篩選：go `--run`、fe `--include`、ai 的 pytest 路徑）：加在沒有同類篩選的 `test:` 後面，其他旗標一個都不准變，而且只能點名 `test:` 自己會跑的東西（fe：`projects/<project>/` 底下的 `.spec.ts` 檔或 glob；ai：`tests/` 底下的目錄或 `test_*.py`／`*_test.py`），否則工具錯誤。子集先自己跑一次未突變（同一組子集只跑一次），再跑突變：抓到＝KILLED，但每條 `test:` 的第一個子集殺死會再用 `test:` 跑一次對照，`test:` 有判定（KILLED／SURVIVED）就以它為準；子集沒抓到、沒跑到測試（NO-TESTS）、等不到槽、只卡在名單內的前端 unhandled，或子集未突變就不綠，自動改跑 `test:` 判；突變讓子集跑不起來（沒編譯、沒載入、卡住）＝INVALID、不再跑第二次；`test:` 判定前被中斷也是 INVALID。報告第二行是 `NARROW tried=N killed=N fell_back=N invalid=N checked=N disagreed=N; decided by test: …`。什麼時候用見 `phases/6-review.md`「突變先跑相關測試」。
 - Go 檔走 `-overlay`，不碰樹，可在快照上跑、可並行。其他寫進樹→跑→還原，主 checkout 拒跑（`--allow-main` 才放行）。
 - `WARN overlay-blind`：受測套件裡有測試在執行期讀磁碟上的 `.go` 原始碼，而且點名被突變的檔或會掃目錄（`internal/worker`、`cmd/server` 各有十幾到二十支）。overlay 不改磁碟，這些守衛看不到突變：瞄準它們的 SURVIVED 可能是假的，KILLED 也不是它們殺的。警告不改結果與 exit；要證明這種守衛，另起一棵實檔副本改檔跑 `gate.py`。
 - 樹鎖不等待：寫進樹的獨占，overlay 共享；衝突就是工具錯誤（`another mutate.py is running`），兩個 overlay 可並行。
