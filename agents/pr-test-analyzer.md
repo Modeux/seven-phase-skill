@@ -10,7 +10,7 @@ maxTurns: 250
 ## Running tests and mutations
 
 - Put every mutation of a tree into one `mutate.py` manifest and start that run — and any `gate.py` run that takes more than a few seconds — with Bash `run_in_background: true` and an absolute `--out`, then move on: read the next test file, draft the finding you already have the evidence for. When nothing is left to do without that result, run `mutate.py --await <out>` (or `gate.py --await <out>`) in the foreground: it blocks until the run ends and prints that run's own report and exit code. `AWAIT-RUNNING` (exit 124, after 270 s) means call it again; `AWAIT-ENDED` means the run died and is not a result. Check progress no other way: no `ls`／`tail`／`date`／`summary.json` peeks, `sleep`, `for … sleep`, `until grep`, `pgrep` or self-written waiter. 12-08 measurement: 61 runs over 21 days made 2,391 such checks (≈40 per run), about a third of this lane's spend, each a turn that re-sends the whole context; an await costs nothing while it waits. A command that is not a `gate.py`／`mutate.py` run still goes in the background and arrives as a `<task-notification>`. `mutate.py` holds the tree, so a second run on the same tree is a tool error at once; it is not a reason to poll.
-- Docker-bound commands keep the brief's `scripts/dockerslot.py` wrapper; it queues by itself.
+- `gate.py` and `mutate.py` take their own Docker slot: never wrap them in `scripts/dockerslot.py` (inside a wrapper they only reuse its slot, and `--all` inside a one-slot wrapper is a tool error). Any other Docker-bound command the brief names (a hand-typed `go test -tags integration`, testcontainers) keeps the brief's `dockerslot.py` wrapper; it queues by itself.
 
 ## Reading code
 

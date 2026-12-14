@@ -4,9 +4,14 @@ without being dispatched in waves.
 
 Usage:
   python3 dockerslot.py -- env -u GOROOT go test -C <tree>/backend-golang -tags integration -run X ./internal/foo/
-  python3 dockerslot.py --all --max-wait 1800 -- <full integration gate>   # takes every slot; newcomers queue behind it
+  python3 dockerslot.py --all --max-wait 1800 -- <full run that is not gate.py>  # every slot; newcomers queue behind it
   python3 dockerslot.py --pool sqlc --slots 1 -- just sqlc
   python3 dockerslot.py --status                                            # who holds what
+
+gate.py takes its own slot, and so do mutate.py and recv.py through it: do not wrap them.
+A command run while a slot is held gets $DOCKERSLOT_HELD (pool:pid). A dockerslot.py or gate.py inside it whose
+slot files still show that pid holding the same pool uses the wrapper's slot and queues for none; --all inside a
+wrapper that holds one slot exits 2 at once (gate.py: TOOL-ERROR) instead of waiting on its own parent.
 
 Exit code is the command's. 75 = gave up waiting (--max-wait); stderr names the holders.
 In the default pool, leftover testcontainers (see _dockerclean.py) are removed once the slot is held and again when
@@ -35,6 +40,9 @@ DEFAULT_POOL = "docker"
 DEFAULT_SLOTS = 3
 EX_TEMPFAIL = 75
 POLL_S = 1.0
+# INVARIANT: a holder hands its command `pool:pid` entries here; inherited() believes one only while the slot files
+# show that pid holding the pool, so a dead holder or another DOCKERSLOT_DIR never counts. gate.py reads it too.
+HELD_ENV = "DOCKERSLOT_HELD"
 
 
 def slot_dir():
@@ -81,6 +89,40 @@ def release(fds):
     """Give back what acquire() returned."""
     for fd in fds:
         os.close(fd)
+
+
+def _holder_pid(path):
+    """The pid written in a slot file that is locked right now, else None."""
+    if not path.exists():
+        return None
+    fd = open_lock(path)
+    try:
+        if try_lock(fd, fcntl.LOCK_EX):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return None
+        try:
+            return str(json.loads(path.read_text(encoding="utf-8")).get("pid"))
+        except (OSError, ValueError, AttributeError):
+            return None
+    finally:
+        os.close(fd)
+
+
+def inherited(pool, d, slots):
+    """'all' or 'one' when a dockerslot wrapper above this process holds `pool` in `d` right now, else None."""
+    claimed = {pid for name, _, pid in (x.strip().partition(":") for x in os.environ.get(HELD_ENV, "").split(","))
+               if name == pool and pid.isdigit()}
+    if not claimed:
+        return None
+    mine = sum(_holder_pid(pathlib.Path(d) / f"{pool}-{i}.lock") in claimed for i in range(slots))
+    return None if mine == 0 else "all" if mine == slots else "one"
+
+
+def held_env(pool):
+    """os.environ plus this process's claim on `pool`, for the command it runs while holding it."""
+    others = [x.strip() for x in os.environ.get(HELD_ENV, "").split(",")
+              if x.strip() and x.strip().partition(":")[0] != pool]
+    return {**os.environ, HELD_ENV: ",".join(others + [f"{pool}:{os.getpid()}"])}
 
 
 def acquire(d, pool, slots, take_all, max_wait, cmd, stop=None, announce=True):
@@ -162,6 +204,17 @@ def main():
     if not cmd:
         ap.error("missing command after --")
 
+    have = inherited(a.pool, d, a.slots)
+    if have == "one" and a.all:
+        print(f"dockerslot: --all needs every {a.pool} slot, but this command already runs inside a dockerslot "
+              f"wrapper that holds one; run it outside that wrapper", file=sys.stderr)
+        return 2
+    if have:
+        # WHY: the wrapper above holds this pool for its whole command, this one included, and its sweeps bracket
+        # it. A second slot costs one more per nested run, and once wrappers hold every slot the commands inside
+        # wait on each other until --max-wait (three wrapped integration runs started together all gave up).
+        os.execvp(cmd[0], cmd)
+
     t0 = time.monotonic()
     fds = acquire(d, a.pool, a.slots, a.all, a.max_wait, cmd)
     if fds is None:
@@ -177,7 +230,7 @@ def main():
     sweeping = a.pool == DEFAULT_POOL and not a.no_sweep
     if sweeping:
         sweep("before")
-    child = subprocess.Popen(cmd)
+    child = subprocess.Popen(cmd, env=held_env(a.pool))
 
     def forward(sig, _frame):
         child.send_signal(sig)

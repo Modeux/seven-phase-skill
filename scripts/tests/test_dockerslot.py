@@ -165,6 +165,82 @@ class DockerSlotTest(unittest.TestCase):
         self.assertEqual([c["argv"][0] for c in self.docker_calls()], ["ps", "ps"])
         self.assertFalse((self.dir / "a.end").exists())
 
+    def nested(self, outer, inner, code="pass", env=None):
+        """dockerslot.py <outer> -- dockerslot.py <inner> -- python -c <code>."""
+        return subprocess.run([sys.executable, str(SCRIPT), *outer, "--", sys.executable, str(SCRIPT), *inner, "--",
+                               sys.executable, "-c", code], env=env or self.env, capture_output=True, text=True,
+                              timeout=60)
+
+    def mark(self):
+        p = self.dir / "ran"
+        return p, f"import pathlib; pathlib.Path({str(p)!r}).write_text('x')"
+
+    def test_a_wrapped_command_uses_the_wrappers_slot_instead_of_waiting_on_it(self):
+        ran, code = self.mark()
+        r = self.nested(["--slots", "1", "--no-sweep"], ["--slots", "1", "--max-wait", "1"], code)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(ran.exists())
+
+    def test_three_wrapped_commands_started_together_all_run(self):
+        ran = [self.dir / f"ran{i}" for i in range(3)]
+        procs = [subprocess.Popen([sys.executable, str(SCRIPT), "--slots", "3", "--no-sweep", "--", sys.executable,
+                                   str(SCRIPT), "--slots", "3", "--max-wait", "2", "--", sys.executable, "-c",
+                                   f"import pathlib,time; time.sleep(1); pathlib.Path({str(p)!r}).write_text('x')"],
+                                  env=self.env) for p in ran]
+        self.assertEqual([p.wait(timeout=60) for p in procs], [0, 0, 0])
+        self.assertTrue(all(p.exists() for p in ran))
+
+    def test_all_inside_a_one_slot_wrapper_exits_2_at_once_without_running(self):
+        ran, code = self.mark()
+        t0 = time.monotonic()
+        r = self.nested(["--slots", "2", "--no-sweep"], ["--slots", "2", "--all", "--max-wait", "20"], code)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("inside a dockerslot wrapper", r.stderr)
+        self.assertFalse(ran.exists())
+        self.assertLess(time.monotonic() - t0, 10)
+
+    def test_all_inside_an_all_wrapper_runs(self):
+        ran, code = self.mark()
+        r = self.nested(["--slots", "2", "--all", "--no-sweep"], ["--slots", "2", "--all", "--max-wait", "1"], code)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(ran.exists())
+
+    def busy_holder(self):
+        """Another process holding the only default-pool slot until the test ends."""
+        a = self.job("a", 60, "--slots", "1", "--no-sweep")
+        self.addCleanup(a.wait)
+        self.addCleanup(a.terminate)
+        self.wait_for("a")
+        return a
+
+    def test_a_wrapper_of_another_pool_does_not_count(self):
+        self.busy_holder()
+        r = self.nested(["--pool", "sqlc", "--slots", "1"], ["--slots", "1", "--no-sweep", "--max-wait", "0.5"])
+        self.assertEqual(r.returncode, 75, r.stderr)
+
+    def test_a_claim_whose_holder_no_longer_holds_the_slot_is_ignored(self):
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        self.busy_holder()
+        for claim in (f"docker:{gone.pid}", "docker:0", "docker:x", "docker"):
+            with self.subTest(claim):
+                r = subprocess.run([sys.executable, str(SCRIPT), "--slots", "1", "--no-sweep", "--max-wait", "0.5",
+                                    "--", sys.executable, "-c", "pass"], env={**self.env, "DOCKERSLOT_HELD": claim},
+                                   capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 75, r.stderr)
+
+    def test_the_command_gets_the_claim_and_keeps_other_pools(self):
+        out = self.dir / "env"
+        r = subprocess.run([sys.executable, str(SCRIPT), "--pool", "sqlc", "--slots", "1", "--", sys.executable, "-c",
+                            f"import os,pathlib; pathlib.Path({str(out)!r}).write_text(os.environ['DOCKERSLOT_HELD'])"],
+                           env={**self.env, "DOCKERSLOT_HELD": "docker:123,sqlc:456"}, capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        held = out.read_text().split(",")
+        self.assertIn("docker:123", held)
+        self.assertNotIn("sqlc:456", held)
+        self.assertEqual(len([x for x in held if x.startswith("sqlc:")]), 1)
+
 
 
 class InProcessTest(unittest.TestCase):

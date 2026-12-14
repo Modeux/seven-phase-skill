@@ -10,7 +10,7 @@ owner 拍板（<日期>）：
 ## 環境規則
 - 只准寫**你那棵工作樹**（見派工訊息）與 `<converge 目錄>/impl/<片號>-*` 交付檔。主 checkout 其他檔案都不准碰。
 - 不要 `cd`；<專案測試配方>。禁 git commit／stash／checkout／reset／apply／worktree 操作。樹裡本包改動是未 commit 的，`git diff` 會連本包一起顯示——正常。
-- 不跑會吃共用資源的測試（除非派工訊息允許；允許的吃 Docker 指令一律包 `<skill>/scripts/dockerslot.py --`、Bash 設 `timeout: 600000`）、不連 prod、不呼叫量測 API 或 LLM provider、不印金鑰。
+- 不跑會吃共用資源的測試（除非派工訊息允許；允許的吃 Docker 指令經 `gate.py`／`mutate.py` 跑的自己排隊、不要再包，其他的包 `<skill>/scripts/dockerslot.py --`；Bash 設 `timeout: 600000`）、不連 prod、不呼叫量測 API 或 LLM provider、不印金鑰。
 - hook 若改到你範圍外的檔，還原它（`git -C <tree> diff --stat` 對帳）。
 - 已知既存紅（不要修、不要報）：<列出>。
 - **真瀏覽器**（只有真瀏覽器看得到的行為 bug——捲動、焦點捲動、命中、跨引擎版面——派工訊息會給走一趟環境；沒給就跳過本條）：環境服務的是**基線**（還沒有你的修法），你可以**唯讀**使用：用 runner 跑 brief 點名的 repro，以及你寫在 `<converge 目錄>/impl/<片號>-probe/` 的探針；探針可以在頁面裡注入候選邏輯／樣式來驗做法（`page.addStyleTag`、`page.evaluate` 掛 listener）。**禁**：`env.sh` 任何子指令、重啟 gateway／dev server、寫 DB／Redis、改套件既有檔、改走一趟的樹。回饋迴圈第 4 步的「修完重跑」在瀏覽器那一側＝把**你寫進程式碼的同一份邏輯**注入頁面重跑，報告寫明注入的是哪段、與程式碼逐行對應。最終驗收由主 session 收件後把檔同步進走一趟的樹再跑。

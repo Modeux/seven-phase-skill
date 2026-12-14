@@ -375,6 +375,40 @@ class GoCommandTest(Harness):
         r = self.gate("go", "--tree", self.tree, "--integ", "--pkg", LOGGER)
         self.assertEqual(r.returncode, 4, r.stdout)
 
+    def wrapped_gate(self, wrapper_flags, *args):
+        """gate.py run inside `dockerslot.py <wrapper_flags> --`, the way briefs used to have agents run it."""
+        r = subprocess.run([sys.executable, str(GATE.parent / "dockerslot.py"), "--no-sweep", *wrapper_flags, "--",
+                            sys.executable, str(GATE), *map(str, args)], env=self.env, capture_output=True, text=True,
+                           timeout=60)
+        r.first = r.stdout.splitlines()[0] if r.stdout.strip() else ""
+        return r
+
+    def test_a_run_inside_a_dockerslot_wrapper_uses_the_wrappers_slot(self):
+        # WHY one slot: a run that queues for a second slot waits on its own wrapper until --max-wait.
+        self.env["DOCKERSLOT_SLOTS"] = "1"
+        self.fake(go=dict(go_replay("go_green"), shell=[sys.executable, str(GATE.parent / "dockerslot.py"), "--status"]))
+        r = self.wrapped_gate([], "go", "--tree", self.tree, "--integ", "--pkg", LOGGER, "--max-wait", "2")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("1/1 busy", self.calls("go")[-1]["shell"])
+        self.assertNotRegex(r.stdout, r"(?m)^docker slot: waited")
+
+    def test_all_inside_an_all_wrapper_runs_in_the_wrappers_slots(self):
+        self.fake(go=dict(go_replay("go_green"), shell=[sys.executable, str(GATE.parent / "dockerslot.py"), "--status"]))
+        r = self.wrapped_gate(["--all"], "go", "--tree", self.tree, "--all", "--max-wait", "2")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("3/3 busy", self.calls("go")[-1]["shell"])
+
+    def test_all_inside_a_one_slot_wrapper_is_a_tool_error_before_anything_runs(self):
+        self.fake(go=go_replay("go_green"))
+        t0 = time.monotonic()
+        r = self.wrapped_gate([], "go", "--tree", self.tree, "--all", "--max-wait", "20")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("TOOL-ERROR", r.stdout + r.stderr)
+        self.assertIn("dockerslot.py wrapper", r.stdout + r.stderr)
+        self.assertEqual(self.calls("go"), [])
+        self.assertEqual(self.calls("docker"), [])
+        self.assertLess(time.monotonic() - t0, 10)
+
     def test_build_and_vet_modes(self):
         self.fake(go={"text": "", "rc": 0})
         r = self.gate("go", "--tree", self.tree, "--pkg", LOGGER, "--build")

@@ -24,7 +24,8 @@ go: runs in <T>/backend-golang without GOROOT. --run repeats; `|` inside one --r
     (line `docker: cleaned N leftover testcontainers`); its own containers count once the go test has exited.
     The docker slot is held by this process (--max-wait 300, --all 1800): `seconds` and -timeout start once it is
     held, a wait of a second or more prints `docker slot: waited Ns` (`slot_wait` in the summary), and past
-    --max-wait the verdict is SLOT-TIMEOUT.
+    --max-wait the verdict is SLOT-TIMEOUT. Inside a dockerslot.py wrapper that holds the pool the run uses the
+    wrapper's slot and queues for none; --all inside a wrapper holding one slot is a tool error before anything runs.
     --all with no --pkg and no --run is split: ./cmd/server runs as 4 and ./internal/worker as 3 slices of one
     `go test -c` binary each (every n-th top-level test; the last slice takes whatever the others do not name),
     beside one `go test -p <CPUs - 7>` of every other package, so as many test binaries run at once as before.
@@ -1611,6 +1612,20 @@ def slot_plan(ns):
     return pool, slots, max_wait, take_all, env
 
 
+def _wrapper_holds(plan):
+    """True when a dockerslot.py wrapper around this run already holds the plan's pool for it."""
+    if not plan:
+        return False
+    pool, slots, _, take_all, _ = plan
+    have = dockerslot.inherited(pool, dockerslot.slot_dir(), slots)
+    if have == "one" and take_all:
+        raise ToolError(f"--all needs every {pool} slot, but this run is inside a dockerslot.py wrapper that holds "
+                        "one; run gate.py without the wrapper (it takes its own slot)")
+    # WHY: the wrapper holds the pool for its whole command, this run included. A second slot costs one more per
+    # wrapped run, and once wrappers hold every slot the runs inside wait on each other until --max-wait.
+    return have is not None
+
+
 def _hold_slot(ns, tree, plan):
     """(held fds or None, seconds waited, why it gave up). The caller releases the fds."""
     pool, slots, max_wait, take_all, _ = plan
@@ -1923,6 +1938,7 @@ def _run_gate(ns):
     _load_known_red(ns.known_red)
     mode, cmd, cwd, parse, wall = _prepare(ns)
     plan = slot_plan(ns)
+    wrapped = _wrapper_holds(plan)
     tree = os.path.realpath(ns.tree)
     known_file, from_tree = _tree_known_red(ns, tree)
     known_list = _load_known_red(known_file)
@@ -1945,7 +1961,8 @@ def _run_gate(ns):
         sweep()
     held, slot_wait, slot_why, run_env = [], None, [], {}
     if plan:
-        held, slot_wait, slot_why = _hold_slot(ns, tree, plan)
+        if not wrapped:
+            held, slot_wait, slot_why = _hold_slot(ns, tree, plan)
         run_env = plan[4]
     # INVARIANT: the clock starts after the slot is held, so `seconds` and --timeout measure the run, never the queue.
     t0 = time.monotonic()
