@@ -9,9 +9,9 @@ Usage:
 Manifest (or .json: {"test": "...", "mutations": [{"name","desc","test","narrow","files":[{"path","old","new"}]}]}):
   test: fe --project frontend --include projects/frontend/src/app/x.spec.ts     # default for the file
   === M-a what this breaks
-  test: go --pkg ./internal/foo --run TestX                                     # optional override
-  narrow: --run ^TestFoo --run ^TestBar                                         # optional, see below
-  file: angular-workspace/projects/frontend/src/app/x.ts
+  test: go --pkg ./internal/foo                                                 # optional override
+  narrow: --run '^TestFoo$' --run '^TestBar$'                                   # optional, see below
+  file: backend-golang/internal/foo/foo.go
   <<<<<<< old
   original text (may span lines)
   =======
@@ -19,7 +19,8 @@ Manifest (or .json: {"test": "...", "mutations": [{"name","desc","test","narrow"
   >>>>>>> new
 `test:` is gate.py arguments without --tree/--out/--expect/--label/--help: go test, fe or ai pytest only, since
 --build, --vet, ruff and mypy run no tests. A mutation may have several file blocks; paths are relative to the tree.
-Use .json when the text contains a bare ======= line.
+Use .json when the text contains a bare ======= line. A name may not hold a slash or backslash, start with a dot, end in .narrow
+or be baseline-N: it names files in <out>.d/.
 
 Result: RED = KILLED; GREEN or RED-KNOWN = SURVIVED; BUILD-FAIL, NO-TESTS, INCOMPLETE, a tool error, an `old`
 that does not occur exactly once, a file edited after planning, a pytest failure naming SyntaxError, IndentationError,
@@ -27,16 +28,24 @@ ImportError or ModuleNotFoundError, or a baseline that is not green = INVALID (a
 killed nothing; a test already red cannot prove a kill). Each distinct command, a `test:` or a subset, runs once
 unmutated before its first mutant; --no-baseline skips that.
 
-narrow: (one mutation's own line) is the filter alone: --run for go, --include for fe, pytest paths for ai. It is added
-to a `test:` that has no filter of that kind, may change nothing else, and may only name what that `test:` alone runs
-(fe: a .spec.ts file or glob under projects/<project>/; ai: under tests/, a directory or a test_*.py / *_test.py
-file), so every test it runs, `test:` runs too. The mutant runs under the subset first. A kill there stands, except
-that the first one per distinct `test:` is also run on `test:`, which decides when it kills or survives. A subset that
-survives, runs no test, gets no slot, cannot start, fails only on the listed unhandled errors (fe), or is not green
-unmutated hands the mutant to `test:`; a mutant that breaks the subset run otherwise (no build, no load, a hang) is
-INVALID with no second run, and so is one interrupted before `test:` decided. The second stdout line,
-`NARROW tried=N killed=N fell_back=N invalid=N checked=N disagreed=N`, counts them and names the mutations `test:`
-decided after the subset or disagreed with it.
+narrow: (one mutation's own line) is the filter alone, written out in full: --run VALUE for go (no `|`: repeat the
+flag), --include FILE for fe, pytest paths for ai. It goes on a `test:` with no filter of that kind and may only name
+what that `test:` alone collects: fe a .spec.ts file, no glob, under projects/<project>/src/ (Angular's sourceRoot);
+ai a directory or a test_*.py / *_test.py file under tests/. No component may be `.`, `..`, hidden, node_modules or a
+pytest norecursedirs name, and no path may go through a symlink, since the engines take a named path past the rules
+their whole run applies; a run also refuses narrow: when angular.json or the pytest config collects otherwise.
+The mutant runs under the subset first, and a kill there stands, except: the first kill per distinct `test:` is
+rerun on `test:`, whose result then decides, INVALID included (only a KILLED or SURVIVED counts as checked); a go
+kill made only by parents of known-red tests goes to `test:`, which reads a silent parent failure as that subtest's
+rollup; and once `test:` has survived a subset kill, later mutants of that `test:` skip the subset. A subset that
+survives, runs no test, gets no slot, is refused by gate.py, or is not green unmutated hands the mutant to `test:`;
+one that breaks the run otherwise (no build, no load, a hang, an unlisted unhandled error, a file edited, no
+journal) is INVALID with no second run, and so is one interrupted before `test:` decided. The subset may still run
+differently from `test:` (go --all does not shard it, fe uses another worker count), which the checked rerun covers.
+Whenever a mutation has narrow: or a filterless `test:` without one, the second stdout line is
+`NARROW tried=N killed=N fell_back=N disagreed=N invalid=N checked=N skipped=N unnarrowed=N` (tried = killed +
+fell_back + disagreed + invalid; skipped and unnarrowed ran `test:` alone; a --only run prints `NARROW (--only)`),
+then names the mutations `test:` decided after the subset or disagreed with.
 
 Go files under a go test use -overlay: the tree is never written, so this works on any tree and alongside other
 overlay runs. Everything else is written into the tree, run, and restored, which is refused on the main checkout
@@ -92,6 +101,11 @@ EXIT_INVALID = 2
 MUTABLE_MODES = ("go", "fe", "ai")
 # The gate.py argument that picks which tests run, per mode, and how a message names it.
 NARROW_FILTER = {"go": ("run", "--run"), "fe": ("include", "--include"), "ai": ("paths", "pytest paths")}
+# WHY: pytest's default norecursedirs plus __pycache__; a path named on the command line skips them all.
+PYTEST_NORECURSE = ("*.egg", ".*", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}", "__pycache__")
+PYTEST_CONFIG_RE = re.compile(r"^\s*(norecursedirs|python_files|addopts|testpaths)\s*=\s*(.*)$", re.M)
+FE_LITERAL_RE = re.compile(r"[A-Za-z0-9_./-]+")
+RESERVED_NAME_RE = re.compile(r"baseline-\d+|.*\.narrow|\..*|.*[/\\].*")
 FORBIDDEN_TEST_FLAGS = ("--tree", "--out", "--expect", "--label")
 EVIDENCE_CAP = 256 * 1024
 MAX_ROWS = 25
@@ -110,7 +124,10 @@ DISK_SOURCE_SKIP_DIRS = ("testdata", "tmp", "vendor", "node_modules")
 MAX_WARN_FILES = 6
 
 Hunk = collections.namedtuple("Hunk", "path old new")
-Mutation = collections.namedtuple("Mutation", "name desc test hunks narrow")
+# whole: test: has no filter of its kind, so a narrow: could go on it. filters: the narrow: values alone.
+Mutation = collections.namedtuple("Mutation", "name desc test hunks narrow whole filters", defaults=(False, ()))
+# refused: gate.py turned the command down before running it, which says nothing about the mutant.
+Attempt = collections.namedtuple("Attempt", "result killers reason s ran refused")
 
 
 class RestoreConflict(Exception):
@@ -141,6 +158,7 @@ def _check_test(argv, where):
         raise ToolError(f"{where}: --build/--vet run no tests, so they cannot kill a mutant")
     if ns.mode == "ai" and ns.kind != "pytest":
         raise ToolError(f"{where}: --kind {ns.kind} runs no tests, so a lint finding would read as a killed mutant")
+    return ns
 
 
 def _parse_text(text):
@@ -216,9 +234,29 @@ def _split(value, where):
 def _parse_json(text):
     try:
         data = json.loads(text)
-        return data.get("test"), data["mutations"]
-    except (ValueError, KeyError, AttributeError) as e:
+    except ValueError as e:
         raise ToolError(f"bad manifest JSON: {e}")
+    # INVARIANT: every shape error is a ToolError, since only that reaches the summary an awaiter reads.
+    if not isinstance(data, dict) or not isinstance(data.get("mutations"), list):
+        raise ToolError('bad manifest JSON: want an object with a "mutations" list')
+    for item in data["mutations"]:
+        if not isinstance(item, dict):
+            raise ToolError(f"bad manifest JSON: a mutation is {type(item).__name__}, not an object")
+        files = item.get("files", [])
+        if not isinstance(files, list) or not all(
+                isinstance(f, dict) and all(isinstance(f.get(k), str) for k in ("path", "old", "new")) for f in files):
+            raise ToolError(f"bad manifest JSON: {item.get('name')}: each file block needs string path, old and new")
+    return data.get("test"), data["mutations"]
+
+
+def _check_name(name, seen):
+    if not isinstance(name, str) or not name or name in seen:
+        raise ToolError(f"mutation name missing or duplicated: {name}")
+    # INVARIANT: a name is a file name in <out>.d/ (<name>.out, <name>.narrow.out, baseline-<n>.out, overlay/<name>/),
+    # so it must not climb out of it or land on another run's output.
+    if RESERVED_NAME_RE.fullmatch(name):
+        raise ToolError(f"mutation name {name}: no / or \\, no leading dot, no .narrow ending, not baseline-N; "
+                        "it names the gate output files")
 
 
 def load_manifest(path):
@@ -235,55 +273,83 @@ def load_manifest(path):
     out, names = [], set()
     for item in items:
         name = item.get("name")
-        if not name or name in names:
-            raise ToolError(f"mutation name missing or duplicated: {name}")
+        _check_name(name, names)
         names.add(name)
-        test = item.get("test") or default
-        if test:
-            test = _split(test, f"{name} test:")
+        # WHY None only: an empty test: or one of the wrong type is a mistake, not a request for the default.
+        test = default if item.get("test") is None else _split(item["test"], f"{name} test:")
         if not test:
             raise ToolError(f"{name}: no test: line and no default")
-        _check_test(test, name)
-        narrow = item.get("narrow")
-        if narrow is not None:
-            narrow = _narrow_argv(test, _split(narrow, f"{name} narrow:"), name)
+        ns = _check_test(test, name)
+        narrow, filters = None, ()
+        if item.get("narrow") is not None:
+            narrow, filters = _narrow_argv(test, _split(item["narrow"], f"{name} narrow:"), name)
         files = item.get("files") or []
         if not files:
             raise ToolError(f"{name}: no file blocks")
         hunks = [Hunk(f["path"], f["old"], f["new"]) for f in files]
-        out.append(Mutation(name, item.get("desc", ""), test, hunks, narrow))
+        whole = not getattr(ns, NARROW_FILTER[ns.mode][0])
+        out.append(Mutation(name, item.get("desc", ""), test, hunks, narrow, whole, filters))
     return out
 
 
 def _narrow_argv(test, extra, where):
-    """`test:` plus the narrow: filter; refused unless the filter is all it adds, to a test: that has none."""
-    argv = list(test) + list(extra)
-    _check_test(argv, f"{where} narrow:")
-    base = vars(gate.parse_args(list(test) + ["--tree", "/unused"]))
-    full = vars(gate.parse_args(argv + ["--tree", "/unused"]))
-    key, flag = NARROW_FILTER[base["mode"]]
-    # INVARIANT: a kill under narrow: is final only because every test it runs, test: runs too. A second --run or
+    """(test: plus the narrow: filter, the filter values); refused unless the filter is all it adds, to a test: that
+    has none."""
+    key, flag = NARROW_FILTER[test[0]]
+    values = _narrow_values(test[0], flag, extra, where)
+    base = vars(_check_test(test, where))
+    # INVARIANT: a kill under narrow: stands only because every test it runs, test: runs too. A second --run or
     # --include is a union with test:'s own, so it could run tests test: never does.
     if base[key]:
         raise ToolError(f"{where}: narrow: needs a test: without {flag}; this test: already picks its tests, so a "
                         "narrow: could run tests it does not")
+    argv = list(test) + list(extra)
+    full = vars(_check_test(argv, f"{where} narrow:"))
     changed = sorted(k for k in base if k != key and base[k] != full[k])
     if changed:
         raise ToolError(f"{where}: narrow: may only add {flag}; it also changes {', '.join(changed)}")
-    if not full[key]:
-        raise ToolError(f"{where}: narrow: adds no {flag}")
-    stray = [p for p in full[key] if not _run_by_whole(full, p)]
+    stray = [v for v in values if not _run_by_whole(full, v)]
     if stray:
-        raise ToolError(f"{where}: narrow: {', '.join(stray)} is not something test: alone runs; {NARROW_SCOPE[base['mode']]}")
-    return argv
+        raise ToolError(f"{where}: narrow: {', '.join(stray)} is not something test: alone runs; {NARROW_SCOPE[test[0]]}")
+    return argv, tuple(values)
 
 
-# WHY: what a test: with no filter collects. fe runs the project's `**/*.spec.ts` (angular.json sets no include); ai
-# runs pytest's testpaths ["tests"] with the default test_*.py / *_test.py names. A named path skips those rules
-# (Angular also takes .test.ts files and whole directories, pytest any file it is given), so a narrow: outside them
-# could kill with a test the gate never runs.
-NARROW_SCOPE = {"fe": "an --include must be a .spec.ts file or glob under projects/<project>/",
-                "ai": "a path must be relative, under tests/, and name a directory or a test_*.py / *_test.py file"}
+def _narrow_values(mode, flag, extra, where):
+    """The narrow: values, read token by token: gate.py's parser alone would also take a stray flag."""
+    values, i = [], 0
+    while i < len(extra):
+        tok = extra[i]
+        if mode == "ai" and not tok.startswith("-"):
+            values.append(tok)
+            i += 1
+        elif mode != "ai" and tok == flag and i + 1 < len(extra):
+            values.append(extra[i + 1])
+            i += 2
+        elif mode != "ai" and tok.startswith(flag + "="):
+            values.append(tok[len(flag) + 1:])
+            i += 1
+        else:
+            raise ToolError(f"{where}: narrow: takes only {flag if mode != 'ai' else 'pytest paths'}, written out in "
+                            f"full with a value; got {tok}")
+    if not values:
+        raise ToolError(f"{where}: narrow: adds no {flag}")
+    for v in values:
+        if not v.strip():
+            raise ToolError(f"{where}: narrow: an empty {flag} picks every test, so it is no subset")
+        # WHY here: gate.py refuses it too, but only at run time, where the refusal would quietly hand the mutant to test:.
+        if mode == "go" and "|" in v:
+            raise ToolError(f"{where}: narrow: --run {v}: `|` is not allowed; repeat the flag instead: --run A --run B")
+    return values
+
+
+# WHY: what a test: with no filter collects, mirrored because a named path skips those rules. fe: angular.json sets
+# no include, so Angular globs **/*.spec.ts under the project's sourceRoot ignoring node_modules (and dot paths),
+# but joins a literal path to sourceRoot as written: `src/../x.spec.ts` lands outside. ai: pytest walks testpaths
+# ["tests"], skips norecursedirs and keeps test_*.py / *_test.py, but takes a path it is given past every one of
+# those rules. _check_narrow_scope confirms at run time that the configs still say so.
+NARROW_SCOPE = {"fe": "an --include must be a .spec.ts file, written out (no glob), under projects/<project>/src/",
+                "ai": "a path must be under tests/, name a directory or a test_*.py / *_test.py file, and pass no "
+                      "directory pytest skips (build, dist, venv, node_modules, *.egg, hidden ones)"}
 
 
 def _run_by_whole(ns, raw):
@@ -292,17 +358,84 @@ def _run_by_whole(ns, raw):
     prefix = "angular-workspace/" if ns["mode"] == "fe" else "ai-service/"
     path = raw.partition("::")[0] if ns["mode"] == "ai" else raw
     path = path[len(prefix):] if path.startswith(prefix) else path
-    if not path or os.path.isabs(path):
-        return False
-    path = os.path.normpath(path)
-    if path == ".." or path.startswith(".." + os.sep):
+    parts = path.rstrip("/").split("/")
+    # INVARIANT: judged on the text as written, never normalized: the engine resolves `..` itself, after its rules.
+    if os.path.isabs(path) or any(p in ("", ".", "..") for p in parts):
         return False
     if ns["mode"] == "fe":
-        return path.startswith(f"projects/{ns['project']}/") and path.endswith(".spec.ts")
-    if path != "tests" and not path.startswith("tests" + os.sep):
+        return (FE_LITERAL_RE.fullmatch(path) is not None and len(parts) > 3
+                and parts[:3] == ["projects", ns["project"], "src"] and path.endswith(".spec.ts")
+                and not any(p.startswith(".") or p == "node_modules" for p in parts))
+    if parts[0] != "tests" or any(fnmatch.fnmatch(p, pat) for p in parts[1:] for pat in PYTEST_NORECURSE):
         return False
-    name = os.path.basename(path)
+    name = parts[-1]
     return not name.endswith(".py") or fnmatch.fnmatch(name, "test_*.py") or fnmatch.fnmatch(name, "*_test.py")
+
+
+def _check_narrow_scope(root, mutations):
+    """Refuse a narrow: path the tree would resolve past test:'s rules, or a config that collects otherwise."""
+    configs = {}
+    for m in mutations:
+        mode = m.test[0]
+        if not m.narrow or mode == "go":
+            continue
+        base = "angular-workspace" if mode == "fe" else "ai-service"
+        for raw in m.filters:
+            rel = raw.partition("::")[0] if mode == "ai" else raw
+            rel = rel[len(base) + 1:] if rel.startswith(base + "/") else rel
+            full = os.path.join(root, base, rel.rstrip("/"))
+            if not os.path.exists(full):
+                raise ToolError(f"{m.name} narrow: {raw}: no such path under {os.path.join(root, base)}")
+            if os.path.realpath(full) != full:
+                raise ToolError(f"{m.name} narrow: {raw} goes through a symlink, which the whole run need not follow; "
+                                "name the real path")
+        project = gate.parse_args(list(m.test) + ["--tree", root]).project if mode == "fe" else None
+        if (mode, project) not in configs:
+            configs[mode, project] = _fe_collect_problem(root, project) if mode == "fe" else _pytest_collect_problem(root)
+        if configs[mode, project]:
+            raise ToolError(f"{m.name} narrow: {configs[mode, project]}; drop the narrow: lines of this manifest")
+
+
+def _fe_collect_problem(root, project):
+    path = os.path.join(root, "angular-workspace", "angular.json")
+    try:
+        doc = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        # WHY: no workspace file means no ng test at all, and the gate run reports that itself.
+        return None
+    except (OSError, ValueError) as e:
+        return f"cannot read {path}: {e}"
+    proj = (doc.get("projects") or {}).get(project) or {}
+    if proj.get("sourceRoot") != f"projects/{project}/src":
+        return f"angular.json gives {project} the sourceRoot {proj.get('sourceRoot')!r}, not projects/{project}/src"
+    target = (proj.get("architect") or {}).get("test") or {}
+    for conf in [target.get("options") or {}] + list((target.get("configurations") or {}).values()):
+        hit = [k for k in ("include", "exclude") if k in conf]
+        if hit:
+            return f"angular.json sets the {project} test {' and '.join(hit)}, so test: is not every **/*.spec.ts"
+    return None
+
+
+def _pytest_collect_problem(root):
+    ai = os.path.join(root, "ai-service")
+    for name in ("pytest.ini", ".pytest.ini"):
+        if os.path.exists(os.path.join(ai, name)):
+            return f"ai-service/{name} takes over the pytest config"
+    try:
+        text = pathlib.Path(ai, "pyproject.toml").read_text(encoding="utf-8")
+    except OSError:
+        text = ""
+    for section in re.findall(r"^\[tool\.pytest(?:\.ini_options)?\]\s*$(.*?)(?=^\[|\Z)", text, re.M | re.S):
+        for key, value in PYTEST_CONFIG_RE.findall(section):
+            if key != "testpaths" or value.strip() != '["tests"]':
+                return f"pyproject.toml sets pytest {key} = {value.strip()}"
+    for base, dirs, names in os.walk(ai):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("node_modules", "__pycache__")]
+        if "conftest.py" in names:
+            body = pathlib.Path(base, "conftest.py").read_text(encoding="utf-8", errors="replace")
+            if "collect_ignore" in body or "pytest_ignore_collect" in body:
+                return f"{os.path.relpath(os.path.join(base, 'conftest.py'), root)} changes what pytest collects"
+    return None
 
 
 def _sha(data):
@@ -590,6 +723,8 @@ class Runner:
         self.evidence = pathlib.Path(str(out) + ".d")
         self.baselines = {}
         self.checked = set()
+        self.distrust = set()
+        self.known_red = {}
         self.disk_reader_cache = {}
         self.rows = []
         self.stop = None
@@ -625,19 +760,20 @@ class Runner:
         return "INVALID", [], f"gate {verdict}: {detail}"
 
     def overlay_run(self, entries, test, out_name):
+        """(result, killers, reason, gate summary or None, refused); refused: gate.py turned the command down."""
         test, extra = _split_overlay_arg(test)
         replace = {}
         if extra:
             try:
                 replace = json.loads(pathlib.Path(extra).read_text(encoding="utf-8"))["Replace"]
             except (OSError, ValueError, KeyError) as e:
-                return "INVALID", [], f"cannot read test overlay {extra}: {e}", None
+                return "INVALID", [], f"cannot read test overlay {extra}: {e}", None, False
         work = self.evidence / "overlay" / out_name
         work.mkdir(parents=True, exist_ok=True)
         for i, e in enumerate(entries):
             key = os.path.join(self.tree.root, e["rel"])
             if key in replace:
-                return "INVALID", [], f"test overlay already replaces {e['rel']}", None
+                return "INVALID", [], f"test overlay already replaces {e['rel']}", None, False
             copy = work / f"{i}-{os.path.basename(e['rel'])}"
             copy.write_bytes(e["mut"])
             replace[key] = str(copy)
@@ -646,12 +782,12 @@ class Runner:
         try:
             s = self.run_test(test + ["--overlay", str(overlay)], out_name)
         except ToolError as err:
-            return "INVALID", [], f"tool error: {err}", None
+            return "INVALID", [], f"tool error: {err}", None, True
         result, killers, reason = self.result_from(s)
         changed = self.changed_since_plan(entries)
         if changed:
-            return "INVALID", [], "file changed during the run, result unusable: " + ", ".join(changed), s
-        return result, killers, reason, s
+            return "INVALID", [], "file changed during the run, result unusable: " + ", ".join(changed), s, False
+        return result, killers, reason, s, False
 
     def disk_readers(self, m, entries):
         """Tree-relative test files, in the packages this mutation's gate runs, that read the mutated source from disk."""
@@ -683,15 +819,15 @@ class Runner:
         # that stale content back over whatever the other writer did.
         moved = self.changed_since_plan(entries)
         if moved:
-            return "INVALID", [], "changed after planning; nothing written, the edit is kept: " + ", ".join(moved), None
+            return "INVALID", [], "changed after planning; nothing written, the edit is kept: " + ", ".join(moved), None, False
         journal = pathlib.Path(str(self.out) + ".journal")
         try:
             _write_journal(self.tree, journal, entries)
         except OSError as err:
             # WHY: the pointer is written last, so a failure here means the tree was never touched.
             shutil.rmtree(journal, ignore_errors=True)
-            return "INVALID", [], f"{err}: could not write the journal", None
-        s, outcome = None, None
+            return "INVALID", [], f"{err}: could not write the journal", None, False
+        s, outcome, refused = None, None, False
         try:
             for e in entries:
                 _atomic_write(os.path.join(self.tree.root, e["rel"]), e["mut"], e["mode"])
@@ -702,7 +838,7 @@ class Runner:
                 s = self.run_test(test, out_name)
                 outcome = self.result_from(s)
             except ToolError as err:
-                outcome = ("INVALID", [], f"tool error: {err}")
+                outcome, refused = ("INVALID", [], f"tool error: {err}"), True
         except OSError as err:
             outcome = ("INVALID", [], f"{err}: could not apply or evaluate the mutant")
         finally:
@@ -712,58 +848,90 @@ class Runner:
                 _restore(self.tree, journal)
             except RestoreConflict as err:
                 self.fatal = f"{err}; originals in {journal}/files, use --recover --force after checking"
-                outcome = ("INVALID", [], str(err))
+                outcome, refused = ("INVALID", [], str(err)), False
             except (OSError, ValueError, KeyError) as err:
                 left = ", ".join(self.changed_since_plan(entries)) or "none, but the journal was not removed"
                 self.fatal = f"{err}; not restored: {left}; originals in {journal}/files, fix the cause and run --recover"
-                outcome = ("INVALID", [], self.fatal)
-        return outcome + (s,)
+                outcome, refused = ("INVALID", [], self.fatal), False
+        return outcome + (s, refused)
 
     def attempt(self, m, entries, test, out_name):
-        """(result, killers, reason, gate summary or None, ran): one mutant under one test command.
+        """One mutant under one test command, as an Attempt.
 
         ran is False when a stop came first or the command was not green unmutated: the mutant was never applied."""
         if self.stop or self.fatal:
-            return "INVALID", [], f"not run: {self.stop or 'earlier restore failed'}", None, False
+            return Attempt("INVALID", [], f"not run: {self.stop or 'earlier restore failed'}", None, False, False)
         if not self.args.no_baseline:
             ok, why = self.baseline(test)
             if not ok:
-                return "INVALID", [], why, None, False
+                return Attempt("INVALID", [], why, None, False, False)
         if self.stop:
-            return "INVALID", [], f"not run: {self.stop}", None, False
+            return Attempt("INVALID", [], f"not run: {self.stop}", None, False, False)
         run = self.overlay_run if _use_overlay(m) else self.in_tree_run
-        result, killers, reason, s = run(entries, test, out_name)
-        return result, killers, reason, s, True
+        result, killers, reason, s, refused = run(entries, test, out_name)
+        return Attempt(result, killers, reason, s, True, refused)
+
+    def masked_kill(self, test, killers):
+        """Why a go subset kill cannot stand for test:, or None: every killer is a parent of a known-red test."""
+        if test[0] != "go" or not killers:
+            return None
+        key = tuple(test)
+        if key not in self.known_red:
+            path, _ = gate._tree_known_red(gate.parse_args(list(test) + ["--tree", self.tree.root]), self.tree.root)
+            self.known_red[key] = (gate._load_known_red(path) or {}).get("names", [])
+        parents = {}
+        for k in killers:
+            listed = next((n for n in self.known_red[key] if n.startswith(k + "/")), None)
+            if listed is None:
+                return None
+            parents[k] = listed
+        # WHY: with a listed subtest failing, the whole run reads a parent's failure that printed nothing as that
+        # subtest's rollup (gate.parse_go_stream), so the subset can kill where test: cannot see it.
+        return "subset kill only by parents of known-red tests (" + ", ".join(f"{k} > {n}" for k, n in parents.items()) + ")"
 
     def decide(self, m, entries, row):
-        """The run that decides this mutant: the subset's when it stands, else test:'s (see the module doc)."""
+        """(the Attempt that decides this mutant, whether a subset ran): the subset's when it stands, else test:'s."""
         if not m.narrow:
             return self.attempt(m, entries, m.test, m.name), False
+        key = tuple(m.test)
+        if key in self.distrust:
+            row["narrow_skipped"] = True
+            return self.attempt(m, entries, m.test, m.name), False
         subset = self.attempt(m, entries, m.narrow, m.name + ".narrow")
-        n_result, _, n_reason, n_s, n_ran = subset
-        row.update(narrow_result=n_result, narrow_reason=n_reason, narrow_out=n_s["out"] if n_s else None)
-        if n_ran and _subset_decided(n_result, n_s):
-            if n_result != "KILLED" or tuple(m.test) in self.checked:
+        row.update(narrow_result=subset.result, narrow_reason=subset.reason,
+                   narrow_out=subset.s["out"] if subset.s else None)
+        if subset.ran and _subset_decided(subset):
+            masked = self.masked_kill(m.test, subset.killers) if subset.result == "KILLED" else None
+            if masked:
+                row["narrow_reason"] = masked
+            elif subset.result != "KILLED" or key in self.checked:
                 return subset, True
-            # INVARIANT: every test: runs at least one mutant itself, the first one its subset kills: that proves the
-            # gate command reaches the tests, and a disagreement shows the subset argument failing (tests that depend
-            # on each other or on order). test: decides when it gives a verdict; when it cannot, the subset's kill stands.
-            self.checked.add(tuple(m.test))
-            check = self.attempt(m, entries, m.test, m.name)
-            row["narrow_check"] = check[0]
-            return (check if check[0] in ("KILLED", "SURVIVED") else subset), True
+            else:
+                # INVARIANT: test: runs at least one subset-killed mutant itself and its result decides, INVALID
+                # included: a test: never seen to kill (its baseline red, the rerun broken or interrupted) cannot be
+                # vouched for by its subset. Only a verdict counts as checked, and a SURVIVED shows the subset
+                # argument failing for this test:, so its later mutants skip the subset.
+                check = self.attempt(m, entries, m.test, m.name)
+                row.update(narrow_check=check.result, narrow_check_reason=check.reason)
+                if check.result in ("KILLED", "SURVIVED"):
+                    self.checked.add(key)
+                if check.result == "SURVIVED":
+                    self.distrust.add(key)
+                return check, True
         if self.stop or self.fatal:
             # INVARIANT: a subset that has not decided is no verdict, so an interrupt here never leaves its SURVIVED.
             why = self.stop or "earlier restore failed"
-            return ("INVALID", [], f"interrupted before test: decided ({why}); subset: {n_result}", None, False), n_ran
+            reason = f"interrupted before test: decided ({why}); subset: {subset.result}"
+            return Attempt("INVALID", [], reason, None, False, False), subset.ran
         row["fell_back"] = True
-        return self.attempt(m, entries, m.test, m.name), n_ran
+        return self.attempt(m, entries, m.test, m.name), subset.ran
 
     def process(self, m):
         row = {"name": m.name, "desc": m.desc, "test": " ".join(shlex.quote(x) for x in m.test), "hunks": m.hunks,
                "result": "INVALID", "killed_by": [], "reason": "", "gate_verdict": None, "gate_out": None, "shas": [],
                "warn": "", "narrow": " ".join(shlex.quote(x) for x in m.narrow[len(m.test):]) if m.narrow else "",
-               "narrow_result": None, "narrow_reason": "", "narrow_out": None, "fell_back": False, "narrow_check": None}
+               "narrow_result": None, "narrow_reason": "", "narrow_out": None, "fell_back": False, "narrow_check": None,
+               "narrow_check_reason": "", "narrow_skipped": False, "unnarrowed": bool(m.whole and not m.narrow)}
         if self.stop or self.fatal:
             row["reason"] = f"not run: {self.stop or 'earlier restore failed'}"
             return row
@@ -771,18 +939,18 @@ class Runner:
         if reason:
             row["reason"] = reason
             return row
-        (result, killers, reason, s, ran), subset_ran = self.decide(m, entries, row)
-        row.update(result=result, killed_by=killers, reason=reason)
-        if s:
-            row.update(gate_verdict=s["verdict"], gate_out=s["out"])
-        if not (ran or subset_ran):
+        a, subset_ran = self.decide(m, entries, row)
+        row.update(result=a.result, killed_by=a.killers, reason=a.reason)
+        if a.s:
+            row.update(gate_verdict=a.s["verdict"], gate_out=a.s["out"])
+        if not (a.ran or subset_ran):
             return row
         if _use_overlay(m):
             readers = self.disk_readers(m, entries)
             if readers:
                 row["warn"] = _overlay_blind_text(readers)
         row["shas"] = [(e["rel"], _sha(e["orig"]), _sha_file(os.path.join(self.tree.root, e["rel"]))) for e in entries]
-        if self.stop and result == "INVALID" and ran:
+        if self.stop and a.result == "INVALID" and a.ran:
             row["reason"] = f"interrupted: {self.stop}"
         return row
 
@@ -791,19 +959,16 @@ class Runner:
 SUBSET_SILENT = ("NO-TESTS", "SLOT-TIMEOUT")
 
 
-def _subset_decided(result, s):
-    """Whether a subset run's result stands: a kill, or a mutant that would break test: the same way."""
-    if result == "KILLED":
+def _subset_decided(a):
+    """Whether a subset Attempt's result stands: a kill, or a mutant that would break test: the same way."""
+    if a.result == "KILLED":
         return True
-    if result != "INVALID" or s is None:
-        # WHY s is None: the gate never ran (a tool error), which says nothing about the mutant.
+    if a.result != "INVALID":
         return False
-    if s["verdict"] in SUBSET_SILENT:
-        return False
-    # WHY: gate.py settles the project's whole known-unhandled list against an --include run, so a listed error of a
-    # spec outside the subset reads as missing; only test: runs every spec and can settle it.
-    unhandled_only = bool(s["incomplete"]) and all(x.startswith(gate.FE_UNHANDLED_LABEL) for x in s["incomplete"])
-    return not (s["mode"] == "fe" and s["verdict"] == "INCOMPLETE" and unhandled_only)
+    if a.s is None:
+        # WHY: a refusal is about the subset's filter; a file edited or no journal stops test: the same way.
+        return not a.refused
+    return a.s["verdict"] not in SUBSET_SILENT
 
 
 def _counts(rows):
@@ -845,23 +1010,27 @@ def _table(rows):
     return lines + _warn_lines(rows)
 
 
-def _narrow_lines(rows):
+def _narrow_lines(rows, only=False):
     # WHY second line: a capped tool result (tx.py keeps 500 characters) must still carry it after a long table.
-    # WHY .get: --await reads summaries, and one written before narrow: existed has no such keys.
-    tried = [r for r in rows if r.get("narrow_result")]
-    if not tried:
+    # WHY whenever a test: could take narrow:: a lane that writes none must still show up as unnarrowed, not vanish.
+    # WHY .get: --await reads summaries, and one written before these keys existed has none of them.
+    if not any(r.get("narrow") or r.get("unnarrowed") for r in rows):
         return []
-    killed = [r for r in tried if r["narrow_result"] == "KILLED"]
+    tried = [r for r in rows if r.get("narrow_result")]
     fell = [r for r in tried if r["fell_back"]]
-    invalid = [r for r in tried if r["narrow_result"] != "KILLED" and not r["fell_back"]]
-    checked = [r for r in tried if r.get("narrow_check")]
-    disagreed = [r for r in checked if r["narrow_check"] == "SURVIVED"]
-    line = (f"NARROW tried={len(tried)} killed={len(killed)} fell_back={len(fell)} invalid={len(invalid)} "
-            f"checked={len(checked)} disagreed={len(disagreed)}")
+    kept = {k: [r for r in tried if not r["fell_back"] and r["result"] == k] for k in ("KILLED", "SURVIVED", "INVALID")}
+    checked = [r for r in tried if r.get("narrow_check") in ("KILLED", "SURVIVED")]
+    skipped = [r for r in rows if r.get("narrow_skipped")]
+    unnarrowed = [r for r in rows if r.get("unnarrowed")]
+    # INVARIANT: tried = killed + fell_back + disagreed + invalid; the acceptance row of ACCEPTANCE.md greps
+    # `NARROW tried=`, so a --only rerun says so before it and stays out of that count.
+    line = (f"NARROW{' (--only)' if only else ''} tried={len(tried)} killed={len(kept['KILLED'])} "
+            f"fell_back={len(fell)} disagreed={len(kept['SURVIVED'])} invalid={len(kept['INVALID'])} "
+            f"checked={len(checked)} skipped={len(skipped)} unnarrowed={len(unnarrowed)}")
     if fell:
         line += f"; decided by test: {_names(fell)}"
-    if disagreed:
-        line += f"; test: disagreed: {_names(disagreed)}"
+    if kept["SURVIVED"]:
+        line += f"; test: disagreed: {_names(kept['SURVIVED'])}"
     return [line]
 
 
@@ -890,8 +1059,13 @@ def _evidence_section(r):
         if r["fell_back"]:
             line += "; decided by test:" + (f", subset output {r['narrow_out']}" if r["narrow_out"] else "")
         lines.append(line)
+    if r.get("narrow_skipped"):
+        lines.append("narrow: skipped, since test: survived an earlier subset kill; test: decided")
     if r["narrow_check"]:
-        lines.append(f"rerun on test: {r['narrow_check']}" + ("" if r["narrow_check"] == "INVALID" else "; test: decided"))
+        line = f"rerun on test: {r['narrow_check']}; test: decided"
+        if r.get("narrow_check_reason"):
+            line += f" ({r['narrow_check_reason']})"
+        lines.append(line)
     if r["killed_by"]:
         lines.append("killed by: " + ", ".join(r["killed_by"]))
     if r["reason"]:
@@ -916,7 +1090,8 @@ def _evidence_section(r):
 
 def _write_evidence(out, rows, runner, planned, done=False):
     code = _exit_code(rows, runner)
-    body = [_first_line(rows, code, out)] + _narrow_lines(rows) + _table(rows)
+    only = list(runner.args.only)
+    body = [_first_line(rows, code, out)] + _narrow_lines(rows, bool(only)) + _table(rows)
     if runner.fatal:
         body.append(f"RESTORE FAILED: {runner.fatal}")
     text = "\n".join(body) + "\n\n" + "\n\n".join(_evidence_section(r) for r in rows) + "\n"
@@ -925,9 +1100,10 @@ def _write_evidence(out, rows, runner, planned, done=False):
     summary = {
         "killed": c["KILLED"], "survived": c["SURVIVED"], "invalid": c["INVALID"], "exit": code, "out": str(out),
         "tree": runner.tree.root, "interrupted": runner.stop, "restore_error": runner.fatal,
-        "planned": planned, "done": done,
+        "planned": planned, "done": done, "only": only,
         "mutations": [{k: r[k] for k in ("name", "desc", "test", "result", "killed_by", "reason", "gate_verdict", "gate_out", "warn",
-                                         "narrow", "narrow_result", "narrow_reason", "narrow_out", "fell_back", "narrow_check")}
+                                         "narrow", "narrow_result", "narrow_reason", "narrow_out", "fell_back", "narrow_check",
+                                         "narrow_check_reason", "narrow_skipped", "unnarrowed")}
                       for r in rows],
     }
     pathlib.Path(str(out) + ".summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -937,7 +1113,7 @@ def _write_evidence(out, rows, runner, planned, done=False):
 def _report_lines(summary):
     """What a run prints when it ends; --await prints the same lines from the summary."""
     rows = summary["mutations"]
-    lines = [_first_line(rows, summary["exit"], summary["out"])] + _narrow_lines(rows) + _table(rows)
+    lines = [_first_line(rows, summary["exit"], summary["out"])] + _narrow_lines(rows, bool(summary.get("only"))) + _table(rows)
     if summary["interrupted"]:
         lines.append(summary["interrupted"])
     if summary["restore_error"]:
@@ -955,10 +1131,11 @@ def run(args):
         raise ToolError(str(e))
     try:
         return _run(args, out)
-    except ToolError as e:
-        # INVARIANT: an awaiter reads the summary, not this process's stdout, so a tool error must land there too.
+    except Exception as e:
+        # INVARIANT: an awaiter reads the summary, not this process's stdout, so any failure must land there too.
+        msg = str(e) if isinstance(e, ToolError) else f"{type(e).__name__}: {e}"
         pathlib.Path(str(out) + ".summary.json").write_text(json.dumps(
-            {"tool_error": str(e), "exit": EXIT_INVALID, "out": str(out), "done": True}, ensure_ascii=False, indent=1),
+            {"tool_error": msg, "exit": EXIT_INVALID, "out": str(out), "done": True}, ensure_ascii=False, indent=1),
             encoding="utf-8")
         raise
 
@@ -975,6 +1152,7 @@ def _run(args, out):
     for m in mutations:
         for h in m.hunks:
             tree.rel(h.path)
+    _check_narrow_scope(tree.root, mutations)
     writes_tree = any(not _use_overlay(m) for m in mutations)
     if writes_tree and tree.is_main and not args.allow_main:
         raise ToolError(f"{tree.root} is the main checkout; mutations that write the tree need --allow-main")

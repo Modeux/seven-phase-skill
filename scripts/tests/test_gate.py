@@ -1774,6 +1774,29 @@ class KnownRedFlagAndMessageTest(Harness):
                 r = self.gate("fe", "--tree", self.tree, "--project", "frontend", "--known-red", self.baseline(line))
                 self.assertEqual(r.returncode, code, r.stdout)
 
+    def test_an_include_run_expects_only_the_listed_errors_of_the_specs_it_includes(self):
+        spec = "projects/frontend/src/app/zz-probe-fe_unhandled.spec.ts"
+        (self.tree / "angular-workspace" / spec).write_text("// spec\n", encoding="utf-8")
+        self.fake(npx=text_replay("fe_unhandled"))
+        listed = self.baseline(f"unhandled 1 {spec} :: Error: late boom\n"
+                               "unhandled 1 projects/frontend/src/app/other.spec.ts :: Error: elsewhere")
+        r = self.gate("fe", "--tree", self.tree, "--project", "frontend", "--known-red", listed, "--include", spec)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        # every spec ran here, so the other spec's error not showing up needs a look
+        r = self.gate("fe", "--tree", self.tree, "--project", "frontend", "--known-red", listed)
+        self.assertEqual(r.returncode, 4, r.stdout)
+
+    def test_a_glob_pathlib_refuses_is_a_tool_error(self):
+        r = self.gate("fe", "--tree", self.tree, "--project", "frontend", "--include", "projects/frontend/src/app/**.spec.ts")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("--include", r.stdout)
+        self.assertNotIn("Traceback", r.stdout + r.stderr)
+
+    def test_an_abbreviated_flag_is_refused(self):
+        r = self.gate("go", "--tree", self.tree, "--pkg", LOGGER, "--tim=5m")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(self.calls("go"), [])
+
 
 class PackagesSummaryTest(Harness):
     def go(self, fixture, *args):

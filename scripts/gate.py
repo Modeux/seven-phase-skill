@@ -71,7 +71,8 @@ Known-red list: `fe` reads <T>/angular-workspace/known-red-<project>.txt and `go
 <T>/backend-golang/known-red-integration.txt when they exist; --known-red FILE replaces it, --no-known-red turns
 it off; giving both is a tool error. A line is one test's exact full name; `TestX/*` (go only) is TestX and every
 subtest under it; `unhandled <N> <spec> :: <message>` is exactly N uncaught errors whose whole message is that text
-from that spec. `#` starts a comment line. A listed test may pass or fail; any other red stays red.
+from that spec; an --include run expects only the entries of the specs it includes. `#` starts a comment line. A
+listed test may pass or fail; any other red stays red. Flags are never abbreviated.
 `lint` reads <T>/backend-golang/known-red-golint.txt (missing = empty): `<path> :: <linter> :: <message>`, path as
 golangci prints it, no line number; an issue is listed when path and linter are equal and its message starts with
 <message>. A `typecheck` issue is a compile error: BUILD-FAIL, never on the list.
@@ -98,6 +99,7 @@ The command line refuses a tree with an unrecovered mutate.py run (exit 2). Impo
 summary dict, raises ToolError and does not make that check; gate.pending_mutation(tree) is that check.
 """
 import argparse
+import fnmatch
 import json
 import os
 import pathlib
@@ -222,11 +224,14 @@ class _Parser(argparse.ArgumentParser):
 
 
 def _build_parser():
-    ap = _Parser(prog="gate.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    # INVARIANT: no abbreviations. mutate.py reads --overlay, --pkg and the flags it owns straight from argv, so an
+    # abbreviation argparse would accept (`--ov=x`) would mean one thing there and another here.
+    ap = _Parser(prog="gate.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                 allow_abbrev=False)
     sub = ap.add_subparsers(dest="mode")
 
     def mode(name, tree=True):
-        p = sub.add_parser(name)
+        p = sub.add_parser(name, allow_abbrev=False)
         p.add_argument("--tree", required=tree)
         p.add_argument("--out")
         p.add_argument("--expect", choices=("green", "red"), default="green")
@@ -1192,7 +1197,12 @@ def _norm_includes(ws, includes):
             rel = rel[2:] if rel.startswith("./") else rel
         if any(c in rel for c in "*?["):
             pattern = rel[len("projects/"):] if rel.startswith("projects/") else rel
-            if next(pathlib.Path(ws, "projects").glob(pattern), None) is None:
+            try:
+                hit = next(pathlib.Path(ws, "projects").glob(pattern), None)
+            except ValueError as e:
+                # WHY: pathlib refuses some globs (`app/**.spec.ts`), and only a ToolError reaches the summary.
+                raise ToolError(f"--include {inc}: {e}")
+            if hit is None:
                 raise ToolError(f"--include {inc}: glob matches nothing under {ws}/projects")
         else:
             target = pathlib.Path(ws, rel)
@@ -1450,6 +1460,26 @@ def _tree_known_red(ns, tree):
         return None, False
     # WHY: agents forget a flag on a healthy tree and then spend a turn reading a baseline as a regression.
     return (path, True) if os.path.exists(path) else (None, False)
+
+
+def _unhandled_in_scope(entries, ns, tree):
+    """The listed unhandled errors this run can raise: an --include run only reaches the specs it includes."""
+    includes = getattr(ns, "include", None)
+    if not includes:
+        return entries
+    rels, _ = _norm_includes(os.path.join(tree, "angular-workspace"), includes)
+    return [e for e in entries if any(_include_covers(r, e["origin"]) for r in rels)]
+
+
+def _include_covers(rel, origin):
+    if any(c in rel for c in "*?["):
+        # WHY over-wide on purpose: fnmatch's * crosses /, and an entry kept in scope that does not occur reads as
+        # INCOMPLETE, never as a false green.
+        return fnmatch.fnmatch(origin, rel)
+    rel = rel.rstrip("/")
+    stem, ext = os.path.splitext(rel)
+    # WHY the infixes: Angular runs x.spec.ts / x.test.ts when given x.ts.
+    return origin == rel or origin.startswith(rel + "/") or origin in (f"{stem}.spec{ext}", f"{stem}.test{ext}")
 
 
 def _settle_unhandled(res, entries):
@@ -2013,7 +2043,7 @@ def _run_gate(ns):
             res.incomplete.insert(0, stop)
         known = None
         if known_list:
-            unhandled_absent = _settle_unhandled(res, known_list["unhandled"])
+            unhandled_absent = _settle_unhandled(res, _unhandled_in_scope(known_list["unhandled"], ns, tree))
             known = _split_known(res, known_list["names"], star=ns.mode == "go")
             known["unhandled"] = res.known_unhandled
             known["unhandled_absent"] = unhandled_absent
