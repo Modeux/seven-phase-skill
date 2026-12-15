@@ -1,0 +1,51 @@
+phase  ckpt   go  steer  compact  clear-go   steer / all replies
+    0     0    0      0        0         2          0%  (0/2)
+    1    29    2      1        0        26          3%  (1/29)
+    2    33    1      2        2        28          6%  (2/33)
+    3    31    2      4        0        33         10%  (4/39)
+    4    38    3      0        4        37          0%  (0/44)
+    5   138   10      1       52        16          1%  (1/79)
+    6    33    1      1        2        32          3%  (1/36)
+    7    67   14      0       22         0          0%  (0/36)
+
+phase  ckpt   go  steer clear-go no reply sess end steer % gap med min len med
+    0     0    0      0        2        0        0      0%         0.0       0
+    1    29    2      1       26        1       25     33%         0.8      13
+    2    33    1      2       28        0       28     67%         7.4     120
+    3    31    2      4       33        0       25     67%         3.2      30
+    4    38    3      0       37        2       29      0%         1.3     524
+    5   138   10      1       16       28       47      9%         1.8    1190
+    6    33    1      1       32        1       28     50%         0.9     312
+    7    67   14      0        0        8       23      0%         1.0     788
+
+-- steer samples after phase 1
+   PM回覆 P32刪對話時連影片一起算（我剛看錯，照現在做法就可不用改）  - 影片燈箱的抽屜把手也寫「图片详情」嗎？ 還是統一改成作品詳情 [Image #2] [Image #3
+
+-- steer samples after phase 2
+   BACKLOG.md 檔頭寫它「還在 worktree-together、沒合進 dev，上線前不影響使用者」，這已經過期了，容易讓人低估旅程相關條目。檔頭的 T/ 路徑也指向那條
+   該怎麼讓使用者知道親密句是可以用更好的模型去產出？ 同時也要等候？
+
+-- steer samples after phase 3
+   {"R11-A-1.wav":{"score":5},"R11-A-2.wav":{"score":5},"R11-A-3.wav":{"score":5},"R11-A-4.wa
+   PM回報的bug有包括在裡面嗎？ 一句話讓我跟PM對齊
+   把spec給grok4.7, codex gpt-6-astra看看
+   sepc寫完好後 請grok, gpt-6-astra一起研究看看 怎麼深化自然感
+
+-- steer samples after phase 5
+   ui-lane-reviewer 也停 明天再跑吧
+
+-- steer samples after phase 6
+   還是幫我試試看gemini-3.8-flash high?
+
+checkpoint N -> handoff `繼續 <slug> 第 N+1 階段` in a later session (wait before the next phase starts):
+phase    n  med min  p75 min  >2h  >8h   sum h
+    1   25      2.6      5.9    0    0     2.7
+    2   27      0.9      2.2    1    1    92.3
+    3   30      2.3      4.7    2    2   107.1
+    4   31     16.9    107.1    7    5   145.3
+    5   16     11.4    478.2    6    4   169.6
+    6   29     24.0    161.2    8    4    84.4
+
+main-session active 5-min bins by local hour (share of all):
+  00:0%  01:0%  02:0%  03:0%  04:0%  05:0%  06:0%  07:1%  08:4%  09:7%  10:4%  11:4%  12:10%  13:8%  14:9%  15:10%  16:9%  17:10%  18:8%  19:4%  20:3%  21:4%  22:3%  23:2%
+  00-08 share 1%   total main-active 206 h

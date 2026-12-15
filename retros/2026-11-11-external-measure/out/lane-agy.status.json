@@ -1,0 +1,12 @@
+{
+  "lane": "agy",
+  "snapshot": "/private/tmp/claude-501/-Users-huntwu-Desktop-deepweave-deepweave/5a9b753d-b16d-456e-a42d-250910bbb85b/scratchpad/retro-1111/snap",
+  "packet": "/Users/huntwu/.claude/skills/seven-phase/retros/2026-11-11-external-measure/packet-agy.md",
+  "packet_bytes": 82884,
+  "log": "/Users/huntwu/.claude/skills/seven-phase/retros/2026-11-11-external-measure/out/ext-agy.log",
+  "rc": 0,
+  "ok": true,
+  "secs": 377,
+  "report": "/Users/huntwu/.claude/skills/seven-phase/retros/2026-11-11-external-measure/out/lane-agy.md",
+  "finished": "2026-11-11T02:05:25+00:00"
+}
