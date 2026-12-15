@@ -170,6 +170,32 @@ const tabLanding = ({ reset }) => {
     && r.width > 1 && r.height > 1
     && r.right > 0 && r.bottom > 0 && r.left < view.innerWidth && r.top < view.innerHeight
     && !clipped();
+  // WHY ring apart from visible: a stop can show in full while the outline drawn outside it is cut off, by its own
+  // clip-path or by a clipping box it sits flush against, and a keyboard user then sees no focus at all.
+  // Approximations: an ancestor clip-path clips at its border box; the viewport (html and body) is not a clipping box.
+  const ringClippedBy = (() => {
+    const cs = view.getComputedStyle(el);
+    if (cs.outlineStyle === 'none') return null;
+    const spread = parseFloat(cs.outlineWidth) + parseFloat(cs.outlineOffset);
+    if (!(spread > 0)) return null;
+    if (cs.clipPath !== 'none') return 'self';
+    if (cs.position === 'fixed') return null;
+    const ring = { left: r.left - spread, top: r.top - spread, right: r.right + spread, bottom: r.bottom + spread };
+    const doc = el.ownerDocument;
+    for (let p = el.parentElement; p && p !== doc.body && p !== doc.documentElement; p = p.parentElement) {
+      const ps = view.getComputedStyle(p);
+      const c = p.getBoundingClientRect();
+      if (ps.clipPath !== 'none'
+        && (ring.left < c.left || ring.top < c.top || ring.right > c.right || ring.bottom > c.bottom)) return describe(p);
+      const px = (v) => parseFloat(v) || 0;
+      if (ps.overflowX !== 'visible'
+        && (ring.left < c.left + px(ps.borderLeftWidth) || ring.right > c.right - px(ps.borderRightWidth))) return describe(p);
+      if (ps.overflowY !== 'visible'
+        && (ring.top < c.top + px(ps.borderTopWidth) || ring.bottom > c.bottom - px(ps.borderBottomWidth))) return describe(p);
+      if (ps.position === 'fixed') return null;
+    }
+    return null;
+  })();
   const clean = (t) => (t || '').trim().replace(/\s+/g, ' ').slice(0, 80);
   const labelledBy = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
     .map((id) => el.ownerDocument.getElementById(id)?.textContent || '').join(' ');
@@ -181,6 +207,7 @@ const tabLanding = ({ reset }) => {
     el: describe(el),
     name,
     visible,
+    ringClippedBy,
     ariaHidden: !!el.closest('[aria-hidden="true"]'),
     rect: { x: r.left + dx, y: r.top + dy, width: r.width, height: r.height },
   };
@@ -264,7 +291,7 @@ function makeWalk(page, { roundDir, cfg, errors, actionTimeoutMs = DEFAULT_ACTIO
       // WHY Alt: plain Tab on macOS WebKit skips buttons and links, which would report a short order as the page's own.
       const macWebkit = process.platform === 'darwin' && page.context().browser()?.browserType().name() === 'webkit';
       const key = `${macWebkit ? 'Alt+' : ''}${shift ? 'Shift+' : ''}Tab`;
-      const out = { start: null, stops: [], leftDocument: false, cycled: false, cycledTo: null, droppedToBody: false, stuck: false, truncated: false, invisible: [], ariaHidden: [] };
+      const out = { start: null, stops: [], leftDocument: false, cycled: false, cycledTo: null, droppedToBody: false, stuck: false, truncated: false, invisible: [], ringClipped: [], ariaHidden: [] };
       try {
         ({ start: out.start } = await page.evaluate(inPage(tabLanding, { reset: true })));
         let ended = false;
@@ -278,9 +305,10 @@ function makeWalk(page, { roundDir, cfg, errors, actionTimeoutMs = DEFAULT_ACTIO
           if (hit.kind === 'stuck') out.stuck = true;
           if (hit.kind === 'cycle') { out.cycled = true; out.cycledTo = hit.to; }
           if (hit.kind === 'stop' || hit.kind === 'frame') {
-            const { el, name, visible, rect, ariaHidden } = hit;
-            out.stops.push({ i, el, name, visible, rect: { x: round1(rect.x), y: round1(rect.y), w: round1(rect.width), h: round1(rect.height) } });
+            const { el, name, visible, ringClippedBy, rect, ariaHidden } = hit;
+            out.stops.push({ i, el, name, visible, ringClippedBy, rect: { x: round1(rect.x), y: round1(rect.y), w: round1(rect.width), h: round1(rect.height) } });
             if (!visible) out.invisible.push(i);
+            if (ringClippedBy) out.ringClipped.push(i);
             if (ariaHidden) out.ariaHidden.push(i);
           }
           if (hit.kind === 'frame') out.leftDocument = true;

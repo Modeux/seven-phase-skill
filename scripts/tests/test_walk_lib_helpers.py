@@ -311,6 +311,35 @@ class TabOrder(AppCase):
         self.assertEqual(got["invisible"], [order.index(f"button#{n}") for n in ("clear", "srOnly", "off", "collapsed")])
         self.assertEqual(got["ariaHidden"], [order.index("button#muted")])
 
+    def test_a_focus_ring_cut_off_by_clip_path_or_an_overflow_box_is_flagged(self):
+        # The stop is visible, yet the outline drawn outside it is clipped: a keyboard user sees no focus at all.
+        got = self.order("""
+          await page.setContent(`<!doctype html><body style="margin:20px">
+            <style>button { display:block; width:120px; height:30px; margin:0 }
+              button:focus-visible { outline:3px solid red; outline-offset:2px }</style>
+            <button id="plain">plain</button>
+            <button id="own" style="clip-path:inset(0)">own</button>
+            <button id="inset" style="clip-path:inset(0);outline-offset:-5px">inset</button>
+            <div id="flush" style="overflow:hidden;width:200px"><button id="edge">edge</button></div>
+            <div style="overflow:hidden;padding:10px;width:200px"><button id="roomy">roomy</button></div>
+            <div id="cut" style="clip-path:inset(0);width:200px"><button id="cutEdge">cut</button></div>
+            <div style="overflow-x:hidden;overflow-y:visible;padding:10px 0"><button id="xOnly">x</button></div>
+            <button id="bare" style="outline:none !important;clip-path:inset(0)">bare</button>
+          </body>`);
+          return { ok: true, t: await walk.tabOrder() };
+        """)["t"]
+        by = {s["el"]: s for s in got["stops"]}
+        order = [s["el"] for s in got["stops"]]
+        self.assertEqual(by["button#own"]["ringClippedBy"], "self")
+        self.assertEqual(by["button#edge"]["ringClippedBy"], "div#flush")
+        self.assertEqual(by["button#cutEdge"]["ringClippedBy"], "div#cut")
+        self.assertEqual(by["button#xOnly"]["ringClippedBy"], "div")
+        # An inner ring, room inside the clipping box, or no outline at all leaves nothing to cut.
+        for name in ("plain", "inset", "roomy", "bare"):
+            self.assertIsNone(by[f"button#{name}"]["ringClippedBy"], name)
+        self.assertTrue(all(s["visible"] for s in got["stops"]), got["stops"])
+        self.assertEqual(got["ringClipped"], [order.index(f"button#{n}") for n in ("own", "edge", "cutEdge", "xOnly")])
+
     def test_a_from_that_cannot_start_the_walk_is_an_error(self):
         got = self.order("""
           await page.setContent('<!doctype html><div id="plain">text</div><button class="two">1</button><button class="two">2</button>');

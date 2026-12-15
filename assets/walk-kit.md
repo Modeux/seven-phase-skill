@@ -53,7 +53,7 @@ const { page, walk, close } = await launch({ kit: '<套件>', round: 'r1' });  /
 | `focusProbe(state, enter, breakpoints?, { allowWrites }?)` | 見上面的焦點探針；預設擋非 GET，被擋的在回傳陣列 `.blockedWrites` |
 | `settle()`、`errors`、`cfg` | 等兩幀；console error 與 pageerror；設定值 |
 | `at(widths, fn, { height })` | 依序切每個寬度、`settle` 後跑 `fn(width)`，回 `[{ width, result }]`，結束一定還原視窗。`fn` 丟錯時該列是 `{ width, error }`，後面照跑，**step 要自己檢查 `error`**。`at(fn)` 用每個斷點 ±1 加原寬度。空清單或非正整數直接丟錯 |
-| `tabOrder({ from, max, shift })` | 連按 Tab，回 `{ start, stops: [{ i, el, name, visible, rect }], invisible, ariaHidden }` 加結束原因（下表）。`from` 不算停點，找不到、多於一個或拿不到焦點都丟錯；`invisible`、`ariaHidden` 是有問題的停點 index；`shift` 要帶 `from` |
+| `tabOrder({ from, max, shift })` | 連按 Tab，回 `{ start, stops: [{ i, el, name, visible, ringClippedBy, rect }], invisible, ringClipped, ariaHidden }` 加結束原因（下表）。`from` 不算停點，找不到、多於一個或拿不到焦點都丟錯；`invisible`、`ringClipped`、`ariaHidden` 是有問題的停點 index；`shift` 要帶 `from`。`ringClippedBy`：停點本身看得見、但畫在外面的焦點外框被裁掉時，記是誰裁的（`'self'`＝自己的 `clip-path`，否則是貼著它的 `overflow`／`clip-path` 祖先），沒被裁是 `null`；祖先的 `clip-path` 一律當成裁在邊框盒，視窗邊緣不算，**被點名的停點要開截圖確認**，不直接當 bug |
 | `net({ match })` | 從現在開始記錄，回控制物件：`list(match?)` 回 `[{ method, url, status, ms, failed, pending }]`；`count(match?)` 含未回應和失敗；`wait(match, { timeout })` 回呼叫後的下一筆回應，**要在動作之前呼叫**，`.response` 可取 body；`stop()` 移除監聽。`match` 可寫 `'/x'`、`'POST /x'`、regex 或 `(row) => bool`。500 算回應（`failed: false`）；請求失敗不提早丟錯，逾時訊息會帶原因 |
 | `scroll(target, to)` | `to` 是 `'top'`、`'bottom'` 或數字時先捲再 `settle`，省略只量；`target` 省略或 `null` 量 document。回 `{ found, scrollable, overflowY, top, height, client, max, atTop, atBottom }`。找不到是 `found: false`、不等待；不可捲動是 `scrollable: false`、`atTop`／`atBottom` 為 `null`，不要當成 true |
 
