@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Shared helpers for the seven-phase scripts (stdlib only)."""
 import hashlib
+import os
 import pathlib
 import re
 import subprocess
@@ -86,6 +87,42 @@ def sha256_file(path):
 def file_digest(path):
     """Baseline digest of one file: its sha256, or 'DELETED' when it does not exist."""
     return sha256_file(path) if pathlib.Path(path).exists() else "DELETED"
+
+
+def tree_state(root):
+    """One digest of what a test run in `root` reads from git's point of view: HEAD plus every dirty path and its
+    content. SCRATCH_PREFIXES and ignored files are left out. None when it cannot be told."""
+    h = hashlib.sha256()
+    try:
+        h.update(git(root, "rev-parse", "HEAD").encode())
+        for path in sorted(dirty_paths(root)):
+            if not path.startswith(SCRATCH_PREFIXES):
+                f = pathlib.Path(root, path)
+                digest = "LINK " + os.readlink(f) if f.is_symlink() else file_digest(f)
+                h.update(f"{digest}  {path}\0".encode("utf-8", "surrogateescape"))
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return h.hexdigest()
+
+
+def written_since(root, since):
+    """A file git lists in `root` that was written at or after `since` (epoch seconds), or None. SCRATCH_PREFIXES and
+    generated files are left out; what cannot be read counts as written.
+
+    WHY ctime: a file changed and put back leaves the same content, and os.utime cannot move ctime.
+    WHY not `.generated.`: character-wizard.constants.spec.ts runs the code generator, so every whole frontend run
+    rewrites those files with the same bytes. tree_state still reads their content."""
+    try:
+        raw = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                             capture_output=True, check=True).stdout.decode("utf-8", "surrogateescape")
+        for path in raw.split("\0"):
+            if path and not path.startswith(SCRATCH_PREFIXES) and ".generated." not in os.path.basename(path):
+                f = os.path.join(root, path)
+                if os.path.lexists(f) and os.lstat(f).st_ctime >= since:
+                    return path
+    except (OSError, subprocess.CalledProcessError) as e:
+        return f"({type(e).__name__})"
+    return None
 
 
 def read_baseline(baseline):

@@ -9,7 +9,7 @@ Usage:
       [--gate "fe --project frontend"] (--scope PATH_OR_GLOB ... | --scope-file F)
       [--require FILE ...] [--allow-narrow "reason" | --allow-narrow-file F] [--allow-revert S1:path ...]
       [--allow-root-moved "reason" | --allow-root-moved-file F] [--allow-floor "reason" | --allow-floor-file F]
-      [--out-dir D] [--progress PROGRESS.md] [--no-board] [--apply]
+      [--out-dir D] [--progress PROGRESS.md] [--no-board] [--fresh-gates] [--apply]
 
 Without --apply it only checks what needs no execution: delivered files, scope, coverage, mutation recovery, flags
 and the merge_back dry run. No gate runs, nothing is copied, PROGRESS is not written, the board does not run.
@@ -33,6 +33,11 @@ the gates' verdict and the merge must come from the same run anyway (drift check
         `go --integ --run` is allowed next to a whole-package gate, but alone it does not cover the package.
 --allow-root-moved: lets through a --root whose HEAD differs from the snapshot's; the reason goes to the output and PROGRESS.
 --allow-floor: lets through the floor findings below; each is named, the reason goes to the output and PROGRESS.
+--fresh-gates: run a whole `fe` gate here even when the slice's own run could be taken over. Without it, a gate
+        `fe --project P` (no --include) is not run again when gate.py's record in the tree's git directory says the
+        whole project passed on exactly the files now in the tree and never went red on them; the gate line then
+        starts with 沿用 and names that run's output, and gates=N does not count it. Any difference (a byte outside
+        tmp/, HEAD, an edited known-red list, a red on the same files) runs it here; the line says why.
 --out-dir: default <tree>/tmp/recv-<slice>; inside a tree it must be under that tree's tmp/.
 
 Coverage, per changed file, first match wins:
@@ -91,7 +96,6 @@ MERGE_BACK = SCRIPTS / "merge_back.py"
 BOARD = SCRIPTS / "board.py"
 BOARD_TIMEOUT_S = 180
 
-PASSING_VERDICTS = ("GREEN", "RED-KNOWN")
 RECV_OWNED_FLAGS = ("--tree", "--out", "--expect")
 GATE_MODES = ("go", "fe", "fe-build", "fe-checks", "ai")
 SLICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -211,6 +215,7 @@ def _build_parser():
     ap.add_argument("--out-dir")
     ap.add_argument("--progress")
     ap.add_argument("--no-board", action="store_true")
+    ap.add_argument("--fresh-gates", action="store_true")
     ap.add_argument("--apply", action="store_true")
     return ap
 
@@ -815,17 +820,33 @@ def _gate_failure_lines(s):
     return lines
 
 
-def run_gates(specs, r):
+def _whole_fe_run(a, spec):
+    """(summary, label): the slice's own whole `fe` run when the tree still holds the files it ran on, else a new one."""
+    # WHY: the agent must run the whole project before handing over (about one slice in ten breaks a spec it never
+    # opened) and the receipt ran the same files again minutes later. What is trusted is gate.py's record of the run
+    # next to the tree's git data, never the agent's word or its output files.
+    # INVARIANT: parsed from argv, not spec.ns: _pin_known_red adds the snapshot's list to argv only.
+    taken, note = (None, "--fresh-gates") if a.fresh_gates else gate.reusable_fe_run(gate.parse_args(spec.argv))
+    if taken:
+        return taken, f"沿用 {note} 跑過的同一份內容: "
+    return None, f"收件自己跑（{note}）: "
+
+
+def run_gates(a, specs, r):
     for spec in specs:
-        summary = gate.run_gate(spec.argv)
-        r.gates_run += 1
+        summary, label = None, f"自動 {spec.raw}: " if spec.automatic else ""
+        if spec.ns.mode == "fe" and not spec.ns.include:
+            summary, label = _whole_fe_run(a, spec)
+        if summary is None:
+            summary = gate.run_gate(spec.argv)
+            r.gates_run += 1
         rendered = gate.render(summary)
-        r.gate_lines.append(f"自動 {spec.raw}: {rendered[0]}" if spec.automatic else rendered[0])
+        r.gate_lines.append(label + rendered[0])
         r.log(f"--- gate: {spec.raw}", *rendered)
         for pkg, count in (summary.get("packages") or {}).items():
             r.tests_run[pkg] = r.tests_run.get(pkg, 0) + count
         verdict = summary["verdict"]
-        if verdict not in PASSING_VERDICTS:
+        if verdict not in gate.PASSING_VERDICTS:
             raise Rejected("gate", [f"{spec.raw}: {verdict}"] + _gate_failure_lines(summary),
                            code=gate.EXIT_SLOT if verdict == "SLOT-TIMEOUT" else 1)
         if verdict == "RED-KNOWN":
@@ -937,7 +958,7 @@ def receive(a, r):
         r.status = "DRY-RUN-OK"
         return
     # WHY: the vets take seconds and the named gates can take minutes, so a slice that does not compile fails fast.
-    run_gates(specs, r)
+    run_gates(a, specs, r)
     note_untested_packages(r)
     check_drift(a, before)
     merge(a, r, before)

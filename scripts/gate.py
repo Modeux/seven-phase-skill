@@ -38,6 +38,12 @@ fe, fe-build: queue machine-wide (flock files, same directory as dockerslot.py).
     VITEST_MAX_WORKERS=4. --timeout starts once the slot is held. Past --max-wait seconds the verdict is
     SLOT-TIMEOUT and nothing ran. A wait of a second or more prints `fe slot: waited Ns` (`slot_wait` in the
     summary). Who holds what: python3 dockerslot.py --pool fe --slots 1 --status (fe-narrow: --slots 3).
+fe without --include, --known-red or --no-known-red also leaves its summary in the worktree's git directory
+    (gate-fe-<project>.json) with a digest of HEAD and every dirty file outside tmp/ and .claude/PRPs/plans/; recv.py
+    takes a passing one over instead of running the same files again. Nothing is kept when a file was written while
+    the tests ran, even if it was put back (`*.generated.*` aside: a spec runs the generator), or while a mutate.py run
+    is unrecovered; a red stays until the files change. A passing run recv.py cannot take over prints
+    `收件不能沿用這次整包: <why>` (`not_reusable` in the summary).
 fe-checks: in <T>/angular-workspace, `node scripts/<f>` for every scripts/check-*.mjs, then `node --test scripts/<f>`
     for every scripts/*.test.mjs, each its own test named by file, all of them even after a red one, 6 at a time
     (default --timeout 300s). With --baseline-tree B, a red item that is red in B/angular-workspace too is RED-KNOWN; only the
@@ -117,6 +123,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import _dockerclean  # noqa: E402
 import _runlock  # noqa: E402
 import dockerslot  # noqa: E402
+from _common import tree_state, written_since  # noqa: E402
 
 EXIT_MISMATCH = 1
 EXIT_TOOL = 2
@@ -130,6 +137,7 @@ AI_IMAGE = "ghcr.io/astral-sh/uv:python3.12-bookworm"
 # the container running with nothing pointing at it. The label lets this process find what it started.
 RUN_LABEL = f"seven-phase.gate={os.getpid()}-{time.time_ns()}"
 MUTATE_POINTER = "mutate-journal"
+PASSING_VERDICTS = ("GREEN", "RED-KNOWN")
 MUTATE_SCRIPT = pathlib.Path(__file__).resolve().parent / "mutate.py"
 WALL_DEFAULT_S = 1200
 TERM_GRACE_S = 5
@@ -1754,16 +1762,20 @@ def _first_line(s):
     return f"GATE {s['mode']} {s['verdict']} pass={s['pass']} fail={s['fail']} skip={s['skip']} {s['seconds']:g}s out={s['out']}"
 
 
-def mutate_pointer(tree):
-    """Where mutate.py records its journal for this tree: per worktree, so siblings do not block each other."""
+def _git_dir(tree):
+    """This worktree's own git directory, or None outside a readable git tree."""
     try:
         r = subprocess.run(["git", "-C", str(tree), "rev-parse", "--absolute-git-dir"], capture_output=True, text=True)
     except OSError:
         return None
+    return pathlib.Path(os.path.realpath(r.stdout.strip())) if r.returncode == 0 else None
+
+
+def mutate_pointer(tree):
+    """Where mutate.py records its journal for this tree: per worktree, so siblings do not block each other."""
     # WHY: mutate.py refuses a tree git cannot read, so outside a readable git tree no mutation can be pending.
-    if r.returncode != 0:
-        return None
-    return pathlib.Path(os.path.realpath(r.stdout.strip()), MUTATE_POINTER)
+    git_dir = _git_dir(tree)
+    return git_dir and git_dir / MUTATE_POINTER
 
 
 def pending_mutation(tree):
@@ -1779,6 +1791,71 @@ def _refuse_pending_mutation(tree):
     if pending is not None:
         raise ToolError(f"{tree} may still hold a mutant from an unfinished mutate.py run ({pending}), so a result here "
                         f"would describe the mutant. If no mutate is running: python3 {MUTATE_SCRIPT} --tree {tree} --recover")
+
+
+def fe_record_path(tree, project):
+    """Where the last whole `fe` run of this tree is kept for recv.py; gone with the worktree."""
+    git_dir = _git_dir(tree)
+    return git_dir and git_dir / f"gate-fe-{project}.json"
+
+
+def _read_fe_record(path):
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        return record if isinstance(record["summary"]["verdict"], str) and isinstance(record["state"], str) else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def _is_whole_fe(ns):
+    """A whole-project fe run measured against the tree's own known-red list."""
+    return ns.mode == "fe" and not ns.include and not ns.known_red and not ns.no_known_red
+
+
+def _keep_fe_record(ns, tree, state, started, summary):
+    """Keep this whole `fe` run as what is known about exactly these files. Returns why recv.py cannot take it over,
+    or None."""
+    path = fe_record_path(tree, ns.project)
+    if path is None or state is None or summary["verdict"] == "SLOT-TIMEOUT":
+        return None
+    if pending_mutation(tree) is not None:
+        return "樹上有沒還原的 mutate"
+    # WHY both: the digest sees a file that ended up different, the write time one that was changed and put back
+    # (an edit tried out, a mutate.py run) while ng was serving it.
+    moved = written_since(tree, started)
+    if moved or tree_state(tree) != state:
+        return f"測試跑的時候樹被改過: {moved or '有檔被刪或 HEAD 動了'}"
+    old = _read_fe_record(path)
+    # INVARIANT: a red on the same files stands. A later green there says the tests are not stable, so the receipt
+    # has to take its own sample instead of the one an agent got by running again.
+    if old and old["state"] == state and old["summary"]["verdict"] not in PASSING_VERDICTS:
+        return f"同樣內容在 {old['finished']} 紅過"
+    tmp = path.with_name(f"{path.name}.{os.getpid()}")
+    try:
+        tmp.write_text(json.dumps({"state": state, "finished": time.strftime("%m-%d %H:%M"), "summary": summary},
+                                  ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as e:
+        # WHY: the verdict took minutes to get and stands without the record.
+        tmp.unlink(missing_ok=True)
+        return f"紀錄寫不進 {path}: {e.strerror}"
+    return None
+
+
+def reusable_fe_run(ns):
+    """(summary, when it finished) of a passing whole `fe` run on exactly the files now in the tree, else (None, why)."""
+    if not _is_whole_fe(ns):
+        return None, "這片改了 known-red 名單，或閘自帶名單"
+    tree = os.path.realpath(ns.tree)
+    path = fe_record_path(tree, ns.project)
+    record = path and _read_fe_record(path)
+    if not record:
+        return None, "這棵樹沒有可沿用的整包紀錄"
+    if record["state"] != tree_state(tree):
+        return None, f"樹的內容跟 {record['finished']} 那次整包不同"
+    if record["summary"]["verdict"] not in PASSING_VERDICTS:
+        return None, f"同樣內容在 {record['finished']} 紅過（{record['summary']['verdict']}）"
+    return record["summary"], record["finished"]
 
 
 def run_gate(argv, check_pending=False):
@@ -1994,6 +2071,9 @@ def _run_gate(ns):
         if not wrapped:
             held, slot_wait, slot_why = _hold_slot(ns, tree, plan)
         run_env = plan[4]
+    # WHY here: an agent may still be editing while this run queues, and only what ng builds from counts.
+    keep = held is not None and _is_whole_fe(ns)
+    started, state = time.time(), tree_state(tree) if keep else None
     # INVARIANT: the clock starts after the slot is held, so `seconds` and --timeout measure the run, never the queue.
     t0 = time.monotonic()
     rc, stop, sliced, shards = None, None, None, None
@@ -2067,9 +2147,12 @@ def _run_gate(ns):
         "notes": res.notes, "run_unmatched": res.run_unmatched, "known_red": known, "known_red_file": known_file,
         "packages": res.packages, "shards": shards,
         "docker_cleaned": cleaned, "docker_clean_error": "; ".join(clean_errs) or None,
-        "out": str(out), "seconds": seconds, "slot_wait": slot_wait, "label": ns.label,
+        "out": str(out), "seconds": seconds, "slot_wait": slot_wait, "label": ns.label, "not_reusable": None,
         "cmd": " ".join([f"{k}={v}" for k, v in run_env.items()] + [shlex.quote(c) for c in cmd]),
     }
+    if keep:
+        why = _keep_fe_record(ns, tree, state, started, summary)
+        summary["not_reusable"] = why if verdict in PASSING_VERDICTS else None
     _write_outputs(out, summary, res, stop)
     raw.unlink(missing_ok=True)
     return summary
@@ -2121,6 +2204,8 @@ def render(s):
     if s["label"]:
         lines.append(f"label: {s['label']}")
     lines += _slot_wait_lines(s)
+    if s.get("not_reusable"):
+        lines.append(_short(f"收件不能沿用這次整包: {s['not_reusable']}"))
     if s["docker_cleaned"] is not None:
         lines.append(f"docker: cleaned {s['docker_cleaned']} leftover testcontainers")
     if s["docker_clean_error"]:

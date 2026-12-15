@@ -6,6 +6,7 @@ Usage: python3 -m unittest discover -s scripts/tests -p 'test_recv.py' -v
 import contextlib
 import fcntl
 import io
+import json
 import os
 import pathlib
 import re
@@ -19,7 +20,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from _gate_fakes import FAKE_SRC, MUTATE, SCRIPTS, Harness, go_replay, text_replay  # noqa: E402
+from _gate_fakes import FAKE_SRC, GATE, MUTATE, SCRIPTS, Harness, go_replay, text_replay  # noqa: E402
 
 import gate  # noqa: E402
 import recv  # noqa: E402
@@ -2000,6 +2001,186 @@ class RealGoTest(Base):
         self.assertNotIn("./internal/low,", r.stdout.split("這包沒有測試跑到：")[1].splitlines()[0])
 
 
+class FeTakeoverTest(Base):
+    """12-15: the whole frontend run the slice's agent made on exactly these files is the receipt's run too."""
+    LIST = "angular-workspace/known-red-frontend.txt"
+
+    def setUp(self):
+        super().setUp()
+        self.fake(go=go_replay("go_green"), npx=text_replay("fe_green"))
+        self.change(FE_FILE, "// changed\n")
+
+    def agent_run(self, *extra, rc=0, project="frontend"):
+        out = self.slice / "tmp/S1-green-run.out"
+        r = self.run_tool(GATE, "fe", "--tree", self.slice, "--project", project, "--out", out, *extra)
+        self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+        self.printed = r.stdout
+        return out
+
+    def assertTakenOver(self, r, out):
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("不能沿用", self.printed)
+        self.assertEqual(len(self.calls("npx")), 1, "the receipt ran ng test again")
+        self.assertIn("gates=0", r.first)
+        self.assertRegex(r.stdout, r"gate 沿用 \d\d-\d\d \d\d:\d\d [^\n]*GATE fe GREEN [^\n]*" + re.escape(str(out)))
+
+    def assertRanAgain(self, r, why, runs=2):
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.calls("npx")), runs, "the receipt did not run ng test itself")
+        self.assertIn("gates=1", r.first)
+        self.assertNotIn("gate 沿用", r.stdout)
+        self.assertIn(why, r.stdout)
+
+    def test_the_same_files_are_not_run_twice_and_progress_says_so(self):
+        out = self.agent_run()
+        self.assertTakenOver(self.recv(gates=(FE_GATE,)), out)
+        self.assertEqual((self.main / FE_FILE).read_text(), "// changed\n")
+        self.assertIn("- 閘：沿用 ", self.progress.read_text(encoding="utf-8"))
+
+    def test_writing_the_handoff_under_tmp_afterwards_keeps_the_run(self):
+        out = self.agent_run()
+        self.change("tmp/S1-report.md", "report\n")
+        self.assertTakenOver(self.recv(gates=(FE_GATE,)), out)
+
+    def test_one_byte_changed_afterwards_runs_again(self):
+        self.agent_run()
+        self.change(FE_FILE, "// changed.\n")
+        self.assertRanAgain(self.recv(gates=(FE_GATE,)), "內容跟")
+
+    def test_a_file_added_afterwards_runs_again(self):
+        self.agent_run()
+        self.change("angular-workspace/projects/frontend/src/app/new.ts", "// new\n")
+        self.assertRanAgain(self.recv(gates=(FE_GATE,)), "內容跟")
+
+    def test_a_change_outside_the_workspace_runs_again_because_specs_read_other_files(self):
+        self.agent_run()
+        self.change(DOC_FILE, "doc changed\n")
+        self.assertRanAgain(self.recv(gates=(FE_GATE,)), "內容跟")
+
+    def test_an_include_run_is_no_whole_run(self):
+        self.agent_run("--include", FE_SPEC)
+        self.assertRanAgain(self.recv(gates=(FE_GATE,)), "沒有可沿用")
+
+    def test_the_other_project_is_no_substitute(self):
+        self.agent_run(project="admin")
+        self.assertRanAgain(self.recv(gates=(FE_GATE,)), "沒有可沿用")
+
+    def test_a_run_measured_against_a_list_the_agent_chose_does_not_count(self):
+        mine = self.slice / "tmp/mine.txt"
+        mine.parent.mkdir(exist_ok=True)
+        mine.write_text("projects/frontend/src/app/a.spec.ts > mine\n", encoding="utf-8")
+        self.agent_run("--known-red", mine)
+        self.assertRanAgain(self.recv(gates=(FE_GATE,)), "沒有可沿用")
+
+    def test_a_slice_that_edited_its_known_red_list_is_measured_again(self):
+        self.in_all_trees(self.LIST, "a.spec.ts > one\na.spec.ts > two\n")
+        self.change(self.LIST, "a.spec.ts > one\n")
+        self.agent_run()
+        self.assertRanAgain(self.recv(gates=(FE_GATE,)), "known-red")
+
+    def test_a_red_on_the_same_files_before_the_green_runs_again(self):
+        self.fake(npx=text_replay("fe_red"))
+        self.agent_run(rc=1)
+        self.fake(npx=text_replay("fe_green"))
+        self.agent_run()
+        self.assertRanAgain(self.recv(gates=(FE_GATE,)), "紅過", runs=3)
+
+    def test_a_red_on_the_same_files_after_the_green_runs_again(self):
+        self.agent_run()
+        self.fake(npx=text_replay("fe_red"))
+        self.agent_run(rc=1)
+        self.fake(npx=text_replay("fe_green"))
+        self.assertRanAgain(self.recv(gates=(FE_GATE,)), "紅過", runs=3)
+
+    def test_a_red_that_was_then_fixed_does_not_taint_the_green_after_it(self):
+        self.change(FE_FILE, "// broken\n")
+        self.fake(npx=text_replay("fe_red"))
+        self.agent_run(rc=1)
+        self.change(FE_FILE, "// changed\n")
+        self.fake(npx=text_replay("fe_green"))
+        self.agent_run()
+        r = self.recv(gates=(FE_GATE,))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.calls("npx")), 2)
+        self.assertIn("gate 沿用", r.stdout)
+
+    def test_a_file_changed_and_put_back_while_the_tests_ran_runs_again(self):
+        target = str(self.slice / FE_SPEC)
+        swap = [sys.executable, "-c", "import sys; p = sys.argv[1]; s = open(p).read(); open(p, 'w').write('x'); "
+                                      "open(p, 'w').write(s)", target]
+        self.fake(npx=dict(text_replay("fe_green"), shell=swap))
+        out = self.agent_run()
+        self.assertIn(f"收件不能沿用這次整包: 測試跑的時候樹被改過: {FE_SPEC}", self.printed)
+        self.assertIn(FE_SPEC, json.loads(pathlib.Path(f"{out}.summary.json").read_text())["not_reusable"])
+        self.fake(npx=text_replay("fe_green"))
+        self.assertRanAgain(self.recv(gates=(FE_GATE,)), "沒有可沿用")
+
+    def test_generated_files_the_suite_rewrites_with_the_same_bytes_keep_the_run(self):
+        generated = "angular-workspace/projects/frontend/src/app/labels.generated.ts"
+        self.in_all_trees(generated, "export const A = 1;\n")
+        rewrite = [sys.executable, "-c", "import sys; p = sys.argv[1]; s = open(p).read(); open(p, 'w').write(s)",
+                   str(self.slice / generated)]
+        self.fake(npx=dict(text_replay("fe_green"), shell=rewrite))
+        out = self.agent_run()
+        self.assertTakenOver(self.recv(gates=(FE_GATE,)), out)
+
+    def test_a_generated_file_the_suite_rewrote_differently_runs_again(self):
+        generated = "angular-workspace/projects/frontend/src/app/labels.generated.ts"
+        self.in_all_trees(generated, "export const A = 1;\n")
+        rewrite = [sys.executable, "-c", "import sys; open(sys.argv[1], 'a').write('// new')", str(self.slice / generated)]
+        self.fake(npx=dict(text_replay("fe_green"), shell=rewrite))
+        self.agent_run()
+        self.fake(npx=text_replay("fe_green"))
+        self.assertRanAgain(self.recv(gates=(FE_GATE,)), "沒有可沿用")
+
+    def test_a_run_beside_an_unrecovered_mutation_does_not_count(self):
+        pointer = gate.mutate_pointer(self.slice)
+        hold = [sys.executable, "-c", "import sys; open(sys.argv[1], 'w').write('/x/journal')", str(pointer)]
+        self.fake(npx=dict(text_replay("fe_green"), shell=hold))
+        self.agent_run()
+        pointer.unlink()
+        self.fake(npx=text_replay("fe_green"))
+        self.assertRanAgain(self.recv(gates=(FE_GATE,)), "沒有可沿用")
+
+    def test_a_red_run_says_nothing_about_taking_it_over(self):
+        touch = [sys.executable, "-c", "import sys; p = sys.argv[1]; s = open(p).read(); open(p, 'w').write(s)",
+                 str(self.slice / FE_SPEC)]
+        self.fake(npx=dict(text_replay("fe_red"), shell=touch))
+        self.agent_run(rc=1)
+        self.assertNotIn("不能沿用", self.printed)
+
+    def test_a_record_that_cannot_be_written_costs_the_takeover_not_the_verdict(self):
+        gate.fe_record_path(self.slice, "frontend").mkdir()
+        self.agent_run()
+        self.assertRegex(self.printed, r"^GATE fe GREEN ")
+        self.assertIn("收件不能沿用這次整包: 紀錄寫不進", self.printed)
+        self.assertRanAgain(self.recv(gates=(FE_GATE,)), "沒有可沿用")
+
+    def test_fresh_gates_runs_again_anyway(self):
+        self.agent_run()
+        self.assertRanAgain(self.recv("--fresh-gates", gates=(FE_GATE,)), "--fresh-gates")
+
+    def test_an_unreadable_record_runs_again(self):
+        self.agent_run()
+        record = gate.fe_record_path(self.slice, "frontend")
+        for text in ("{", "[]", '{"state": 1}'):
+            with self.subTest(text):
+                record.write_text(text, encoding="utf-8")
+                summary, why = gate.reusable_fe_run(gate.parse_args(["fe", "--tree", str(self.slice),
+                                                                     "--project", "frontend"]))
+                self.assertIsNone(summary)
+                self.assertIn("沒有可沿用", why)
+
+    def test_the_takeover_leaves_the_automatic_checks_running(self):
+        self.in_all_trees(CHECK_FILE, CHECK_OK)
+        self.agent_run()
+        r = self.recv(gates=(FE_GATE,))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("gates=1", r.first)
+        self.assertIn("自動 fe-checks", r.stdout)
+        self.assertEqual(len(self.calls("npx")), 1)
+
+
 class DocstringTest(unittest.TestCase):
     def test_docstring_names_every_exit_code(self):
         doc = recv.__doc__
@@ -2008,7 +2189,7 @@ class DocstringTest(unittest.TestCase):
         self.assertIn("Usage", doc)
 
     def test_docstring_names_the_new_refusals(self):
-        for text in ("--allow-root-moved", "--recover", "skip-worktree", "go --vet"):
+        for text in ("--allow-root-moved", "--recover", "skip-worktree", "go --vet", "--fresh-gates"):
             self.assertIn(text, recv.__doc__)
 
 

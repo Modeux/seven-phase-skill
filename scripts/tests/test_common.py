@@ -8,6 +8,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -26,7 +27,7 @@ def sha(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-class CommonTest(unittest.TestCase):
+class RepoCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.base = pathlib.Path(self._tmp.name).resolve()
@@ -48,6 +49,8 @@ class CommonTest(unittest.TestCase):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text, encoding="utf-8")
 
+
+class CommonTest(RepoCase):
     def test_status_entries_reports_rename_origin_and_raw_non_ascii(self):
         g(self.repo, "mv", "b.txt", "c.txt")
         self.write(self.repo, ODD, "odd\n")
@@ -106,6 +109,42 @@ class CommonTest(unittest.TestCase):
         self.assertEqual(_common.verify_tree(wt, out / "baseline.sha256"), [])
         self.assertFalse((wt / "b.txt").exists())
         self.assertEqual(_common.outside_changes(wt, out / "baseline.sha256"), [])
+
+
+class TreeStateTest(RepoCase):
+    """What gate.py and recv.py call "the same files"."""
+
+    def test_a_commit_with_the_same_dirty_set_is_another_state(self):
+        before = _common.tree_state(self.repo)
+        self.write(self.repo, "a.txt", "A2\n")
+        g(self.repo, "commit", "-qam", "second")
+        self.assertEqual(_common.dirty_paths(self.repo), set())
+        self.assertNotEqual(_common.tree_state(self.repo), before)
+
+    def test_task_records_and_scratch_are_not_part_of_it(self):
+        before, t0 = _common.tree_state(self.repo), time.time()
+        for rel in (".claude/PRPs/plans/t/PROGRESS.md", "tmp/x.out"):
+            self.write(self.repo, rel, "x\n")
+        self.assertEqual(_common.tree_state(self.repo), before)
+        self.assertIsNone(_common.written_since(self.repo, t0))
+
+    def test_content_deletion_and_link_target_are_part_of_it(self):
+        seen = {_common.tree_state(self.repo)}
+        self.write(self.repo, "a.txt", "A2\n")
+        seen.add(_common.tree_state(self.repo))
+        (self.repo / "b.txt").unlink()
+        seen.add(_common.tree_state(self.repo))
+        link = self.repo / "link"
+        for target in ("vendor", "elsewhere"):
+            link.unlink(missing_ok=True)
+            link.symlink_to(target)
+            seen.add(_common.tree_state(self.repo))
+        self.assertEqual(len(seen), 5)
+        self.assertNotIn(None, seen)
+
+    def test_outside_a_git_tree_nothing_can_be_told(self):
+        self.assertIsNone(_common.tree_state(self.base))
+        self.assertTrue(_common.written_since(self.base, 0))
 
 
 if __name__ == "__main__":

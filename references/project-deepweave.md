@@ -61,11 +61,12 @@ file: backend-golang/internal/x/a.go
 
 **收件一律走 `recv.py`**（完整規則 `recv.py --help`）：
 ```
-python3 ~/.claude/skills/seven-phase/scripts/recv.py --slice S1 --tree T --snapshot SNAP --root MAIN --gate "go --pkg ./internal/x" [--gate ...] --scope PATH [--require F] [--allow-narrow "理由"] [--allow-root-moved "理由"] [--allow-revert S1:path] [--out-dir D] [--progress PROGRESS.md] [--apply]
+python3 ~/.claude/skills/seven-phase/scripts/recv.py --slice S1 --tree T --snapshot SNAP --root MAIN --gate "go --pkg ./internal/x" [--gate ...] --scope PATH [--require F] [--allow-narrow "理由"] [--allow-root-moved "理由"] [--allow-revert S1:path] [--out-dir D] [--progress PROGRESS.md] [--fresh-gates] [--apply]
 ```
 - 第一行 `RECV <片> <DRY-RUN-OK|APPLIED|REJECTED:<步驟>|TOOL-ERROR|MERGED-BUT-FAILED:<步驟>> files=N gates=N out=<路徑>`。不帶 `--apply` 只預演；`--apply` 要 `--progress`，檔要已存在。
 - **一開始就拒收**（`REJECTED:preflight`）：片的樹有沒還原的 mutate、有 skip-worktree／assume-unchanged 旗標（`git status` 看不到那檔）、`--root` 與 `--snapshot` 的 HEAD 不同。HEAD 不同要重開快照重跑，或帶 `--allow-root-moved "理由"`（理由進 PROGRESS）。只比 HEAD：同波其他片合回造成的工作樹差異是預期內的，組合靠階段末全閘。
 - **自動閘**：改到 `.go` 就先跑 `go --vet --pkg ./...`、`go --vet --tags integration --pkg ./...`；該檔另有 `//go:build` 標籤時再跑那個標籤（`a && b` 另跑 `--tags a,b`）。不能關、算進 `gates=N`、不算覆蓋。
+- **前端整包沿用交件那次**：`--gate "fe --project P"`（不帶 `--include`）先看該樹 git 目錄裡的 `gate-fe-P.json`（`gate.py` 每次跑完整包自己寫）。樹的內容（HEAD＋所有未 commit 的檔，`tmp/` 與 `.claude/PRPs/plans/` 除外）跟那次一模一樣、那次是 `GREEN`／`RED-KNOWN`、同一份內容沒紅過 → 不重跑，閘那行印 `沿用 <時間> 跑過的同一份內容: GATE fe …`，不算進 `gates=N`。其他情況照舊自己跑，那行印 `收件自己跑（原因）: …`。測試跑的時候有檔被寫過（改了又還原也算；`*.generated.*` 不算，有一支 spec 每次都會重新產生它們）、有沒還原的 mutate、帶了 `--known-red`／`--no-known-red`，`gate.py` 都不留紀錄（前兩種與「同一份內容先紅過」會印一行 `收件不能沿用這次整包: <原因>`）；片改了 known-red 名單也一律重跑。`--fresh-gates` 強制重跑。
 - **`live_llm` 標籤本來就編不過**（`internal/worker` 的 `temperature_live_smoke_test.go`、`inline_tag_live_test.go`）：只有改到這兩支的片會被擋，順手修好再收，不開例外。
 - **覆蓋**（沒涵蓋就 `REJECTED:coverage`）：`go.mod`／`go.sum` 要 `go --pkg ./...` 或 `--all`；`db/migrations`、`db/queries` 要至少一條 `go --integ` 或 `--all`；`package.json`、`pnpm-lock.yaml`、`angular.json`、`tsconfig*.json` 要 frontend 與 admin 兩個 `fe`；`ai-service/**` 要 `ai`；`backend-golang` 其他非 `.go` 檔要該目錄的包。`*.md`、`docs/**`、`.claude/**`、`tmp/**` 不要求；其他只列在「無閘規則的改動」。build、vet、lint、窄閘不算覆蓋。
 - **新增略過**：測試檔比快照新增 `t.Skip` 類、`.skip(`、`.skipIf(`、`.only(`、`xit(`、`xdescribe(`、`pytest.mark.skip`、`pytest.skip(`、`xfail` 的行 → `REJECTED:coverage`。`--allow-narrow` 才放行，放行的項目逐一印出（`.go`、前端原始碼、`ai-service` 的 `.py` 沒涵蓋時它也放不了）。
