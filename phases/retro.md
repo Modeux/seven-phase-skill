@@ -18,7 +18,7 @@
    - 各路審查的獨家產出：`scripts/laneyield.py <slug>…`；跨包比較時看「獨家已確認」，不看總條數。
 3. **花費**：`scripts/taskcost.py --all-worktrees --days N`（每個任務）、`scripts/agentcost.py --all-worktrees --days N`（每種 agent）、`scripts/claudemdcost.py --days N`（說明檔載入）、`scripts/board.py --docsize`（說明檔大小與上次檢討比）。
    - transcript 的 `output_tokens` 少算（見 `references/lanes.md`），比較時看回合數與 cache 讀寫，不看 output 金額。
-4. **速度**：`scripts/wallclock.py --days N`（每種 agent 的牆鐘與時間花在哪）。
+4. **速度**：`scripts/kaizen.py`（每個任務的時間花在哪種手法、等 owner 多久；`--split <日期>` 比一個改動的前後）；`scripts/wallclock.py --days N`（每種 agent 的牆鐘與時間花在哪）。
 5. **提案最多 3 條**，每條都要有：
    - **證據**：上面量到的數字，附基線。
    - **層級**：處理的是根因、緩解，還是症狀（`.claude/rules/evidence-and-root-cause.md`）。
