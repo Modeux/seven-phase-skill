@@ -42,7 +42,11 @@ def main():
         r = subprocess.run(["git", "-C", str(path), "apply", "--whitespace=nowarn", str(patch)],
                            capture_output=True, text=True)
         if r.returncode:
-            sys.exit(f"git apply failed:\n{r.stderr}")
+            hint = ""
+            if "binary" in r.stderr or "二進位" in r.stderr:
+                hint = ("\nhint: the change holds binary files; re-run mkpatch.py with --binary, "
+                        f"then `git worktree remove --force {path}` and retry.")
+            sys.exit(f"git apply failed:\n{r.stderr}{hint}")
     for d in a.mkdir:
         (path / d).mkdir(parents=True, exist_ok=True)
     bad = verify_tree(path, baseline)

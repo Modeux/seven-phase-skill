@@ -26,8 +26,9 @@ from _common import (DEFAULT_EXCLUDES, SCRATCH_PREFIXES, changed_paths, classify
                      file_digest, git, toplevel)
 
 
-def untracked_patch(root, path):
-    r = subprocess.run(["git", "-C", str(root), "diff", "--no-index", "--", "/dev/null", path],
+def untracked_patch(root, path, binary=False):
+    flags = ["--binary"] if binary else []
+    r = subprocess.run(["git", "-C", str(root), "diff", "--no-index", *flags, "--", "/dev/null", path],
                        capture_output=True, text=True)
     return r.stdout
 
@@ -37,6 +38,9 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--root", default=None)
     ap.add_argument("--exclude", action="append")
+    ap.add_argument("--binary", action="store_true",
+                    help="change.patch carries binary files (images, testdata) so mkworktree.py can apply it; "
+                         "the src/tests/docs patches stay text-only for reviewers")
     a = ap.parse_args()
     root = pathlib.Path(a.root) if a.root else toplevel()
     out = pathlib.Path(a.out)
@@ -50,13 +54,14 @@ def main():
     untracked = [p for s, p in entries if s == "??"]
     groups = {"src": "prod", "tests": "test", "docs": "doc"}
 
-    def build(paths_tracked, paths_untracked):
-        text = git(root, "diff", "HEAD", "--", *paths_tracked) if paths_tracked else ""
+    def build(paths_tracked, paths_untracked, binary=False):
+        flags = ["--binary"] if binary else []
+        text = git(root, "diff", *flags, "HEAD", "--", *paths_tracked) if paths_tracked else ""
         for p in paths_untracked:
-            text += untracked_patch(root, p)
+            text += untracked_patch(root, p, binary)
         return text
 
-    (out / "change.patch").write_text(build(tracked, untracked))
+    (out / "change.patch").write_text(build(tracked, untracked, a.binary))
     for suffix, kind in groups.items():
         (out / f"change-{suffix}.patch").write_text(build(
             [p for p in tracked if classify(p) == kind], [p for p in untracked if classify(p) == kind]))

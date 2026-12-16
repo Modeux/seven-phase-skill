@@ -3,7 +3,7 @@
 用法一律看 `python3 ~/.claude/skills/seven-phase/scripts/<name>.py --help`；這裡只回答「有沒有現成的、它做什麼」。專案專用的跑法與 exit code 在 `references/project-deepweave.md`。
 
 - `numstat.py`：未 commit 改動（或對某個 base）依 prod／test／doc 分類的行數，給規模分級用。
-- `mkpatch.py`：產 `change.patch`（含 untracked 新檔）、`change-src/-tests/-docs.patch`、`baseline.sha256`、`files.txt`，以及 `outside.sha256`（被 `--exclude` 排除的既有改動，給 checktree 分辨「本來就髒」）。
+- `mkpatch.py`：產 `change.patch`（含 untracked 新檔）、`change-src/-tests/-docs.patch`、`baseline.sha256`、`files.txt`，以及 `outside.sha256`（被 `--exclude` 排除的既有改動，給 checktree 分辨「本來就髒」）。改動含二進位檔（圖片、testdata）而且要拿去建樹時加 `--binary`（只影響 `change.patch`）。
 - `mkworktree.py`：`git worktree add --detach HEAD` ＋ 套 patch ＋ 對 baseline 驗 sha（快照／突變樹／修復樹都用它）。
 - `checktree.py`：對 baseline 驗一棵或多棵樹的 sha（不符 exit 1）；清單外的變動另列 warning（`--strict` 才 fail）。`tmp/`、任務目錄與 gitignored 檔不在檢查內，所以它不是「整棵樹沒人寫過」的證明。
 - `merge_back.py`：把工作樹相對快照改過的檔複製回主 checkout。候選＝修復樹與快照兩邊 `git status` 的聯集（改回 HEAD、刪掉快照新檔都抓得到）；兩棵 HEAD 不同、主樹那些檔不等於快照、片與片重疊都會停；刪除只回報不套用；把檔改回 HEAD 一律先停（分不出是刻意還原還是 agent 誤 reset），確認是裁決要的才加 `--allow-revert <片>:<路徑>`；`--only-files F` 要求候選恰等於那份清單，多或少都停（`recv.py` 用它）。
