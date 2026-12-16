@@ -79,6 +79,18 @@ class ScanTest(unittest.TestCase):
         segs, *_ = kaizen.scan([self.rec("user", 0, "tmp/slug/impl/"), self.rec("assistant", 1500, [{"type": "tool_use", "id": "1", "name": "Read", "input": {"file_path": "/r/a.go"}}])], True)
         self.assertEqual(segs, [])
 
+    def read(self, path, text):
+        return kaizen.scan([self.rec("user", 0, "tmp/slug/impl/"), self.rec("assistant", 5, [{"type": "tool_use", "id": "1", "name": "Read", "input": {"file_path": path}}]),
+                            self.rec("user", 6, [{"type": "tool_result", "tool_use_id": "1", "content": text}])], True)[3]
+
+    def test_only_the_same_line_of_the_same_file_counts_as_read_again(self):
+        first = self.read("/r/backend-golang/a.go", "     1\tfoo\n     2\tbarbar\n\n<system-reminder>not a file line</system-reminder>")
+        self.assertEqual(sorted(first.values()), [3, 6])
+        again = lambda path, text: sum(n for k, n in self.read(path, text).items() if k in first)
+        self.assertEqual(again("/r/.claude/worktrees/w/backend-golang/a.go", "   812\tbarbar\n   813\tnew"), 6)  # moved by an edit, seen in another worktree
+        self.assertEqual(again("/r/backend-golang/a.go", "   500\tanother part"), 0)
+        self.assertEqual(again("/r/backend-golang/b.go", "     1\tfoo"), 0)
+
 
 class KeepTest(unittest.TestCase):
     def test_a_row_whose_records_are_gone_keeps_the_larger_measurement(self):

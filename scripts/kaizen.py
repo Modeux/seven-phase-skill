@@ -132,8 +132,19 @@ def last_path(text):
     return (m[1] or m[3], m[2] or m[4]) if m else None
 
 
+def shown(content):
+    """The file lines a Read put on screen, without their numbers: the same line counts as the same after an edit above it moved it."""
+    text = content if isinstance(content, str) else "\n".join(b.get("text") or "" for b in content or [] if isinstance(b, dict))
+    return [m[1] for m in (re.match(r"\s*\d+\t(.*)", x) for x in text.split("\n")) if m]
+
+
+def began(path):
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return next((epoch(m[1]) for m in (re.search(r'"timestamp":\s*"([^"]+)"', line) for line in fh) if m), 0.0)
+
+
 def scan(lines, sub):
-    """(segments [(start, end, method, (task, folder))], moments the owner spoke, (task, folder) voted, {file: chars read}, first edit)."""
+    """(segments [(start, end, method, (task, folder))], moments the owner spoke, (task, folder) voted, {line of a file: chars read}, first edit)."""
     segs, owner, cur, hold, prev, tools, started = [], [], ("", ""), 0.0, None, {}, not sub
     votes, reads, first_edit = collections.Counter(), collections.Counter(), None
     for line in lines:
@@ -180,8 +191,9 @@ def scan(lines, sub):
                 if k and t > t0:
                     segs.append((t0, t, k, cur))
                 if path and k == "讀程式":
-                    reads[re.sub(r"^.*?/(?=(backend-golang|angular-workspace|ai-service|db|docs|scripts|\.claude/rules|\.claude/PRPs)/)", "", path)] += \
-                        len(json.dumps(b.get("content"), ensure_ascii=False))
+                    rel = re.sub(r"^.*?/(?=(backend-golang|angular-workspace|ai-service|db|docs|scripts|\.claude/rules|\.claude/PRPs)/)", "", path)
+                    for text in shown(b.get("content")):
+                        reads[hash((rel, text))] += len(text)
             if not results:
                 text = " ".join(b.get("text") or "" for b in blocks).lstrip()
                 if sub:
@@ -246,30 +258,27 @@ def clock(segs):
 
 def collect(since, dirs):
     runs, acts, waits, spent, count = [], collections.defaultdict(list), collections.defaultdict(list), collections.Counter(), collections.Counter()
-    busy, seen = collections.defaultdict(list), collections.defaultdict(lambda: collections.defaultdict(set))
-    for d in dirs:
-        for a in agent_files(d):
-            if os.path.getmtime(a.path) < since:
-                continue
-            with open(a.path, encoding="utf-8", errors="replace") as fh:
-                segs, _, (task, folder), reads, first = scan(fh, True)
-            if not segs or not task:
-                continue
-            role = a.meta.get("agentType") or "?"
-            st, by = stage(folder, role), collections.Counter()
-            for x, y, k, _ in segs:
-                by[k] += y - x
-                acts[task].append((x, y, st, k, True))
-            busy[a.session or ""].append((segs[0][0], segs[-1][1]))
-            usd = sum(cost_of(m, {}) for m in read_messages(a.path, quality={}))
-            spent[task] += usd
-            count[task] += 1
-            again = sum(n for f, n in reads.items() if seen[task][f] - {a.agent_id})
-            for f in reads:
-                seen[task][f].add(a.agent_id)
-            runs.append({"run": a.agent_id, "start": stamp(segs[0][0]), "task": task, "stage": st, "role": role, "minutes": round(length(merge([(x, y) for x, y, _, _ in segs])) / 60, 1),
-                         "usd": round(usd, 2), "first_edit_min": round((first - segs[0][0]) / 60, 1) if first else "", "read_kchars": round(sum(reads.values()) / 1e3),
-                         "reread_kchars": round(again / 1e3), **{k: round(by[k] / 60, 1) for k in METHODS}})
+    busy, seen = collections.defaultdict(list), collections.defaultdict(set)
+    # oldest first: a line is read again only if an agent that started earlier already had it
+    for a in sorted((a for d in dirs for a in agent_files(d) if os.path.getmtime(a.path) >= since), key=lambda a: began(a.path)):
+        with open(a.path, encoding="utf-8", errors="replace") as fh:
+            segs, _, (task, folder), reads, first = scan(fh, True)
+        if not segs or not task:
+            continue
+        role = a.meta.get("agentType") or "?"
+        st, by = stage(folder, role), collections.Counter()
+        for x, y, k, _ in segs:
+            by[k] += y - x
+            acts[task].append((x, y, st, k, True))
+        busy[a.session or ""].append((segs[0][0], segs[-1][1]))
+        usd = sum(cost_of(m, {}) for m in read_messages(a.path, quality={}))
+        spent[task] += usd
+        count[task] += 1
+        again = sum(n for key, n in reads.items() if key in seen[task])
+        seen[task].update(reads)
+        runs.append({"run": a.agent_id, "start": stamp(segs[0][0]), "task": task, "stage": st, "role": role, "minutes": round(length(merge([(x, y) for x, y, _, _ in segs])) / 60, 1),
+                     "usd": round(usd, 2), "first_edit_min": round((first - segs[0][0]) / 60, 1) if first else "", "read_kchars": round(sum(reads.values()) / 1e3),
+                     "reread_kchars": round(again / 1e3), **{k: round(by[k] / 60, 1) for k in METHODS}})
     for d in dirs:
         for f in glob.glob(str(d) + "/*.jsonl"):
             if os.path.getmtime(f) < since:
@@ -390,7 +399,7 @@ def page(tasks, runs, split):
     for name, ts in groups:
         out.append(f"<h2>{e(name)}（{len(ts)} 個）</h2><section><p>機器做 {mean(ts, 'machine_h'):.1f} 小時，等你 {mean(ts, 'wait_owner_h'):.1f} 小時，派了 {mean(ts, 'agents'):.0f} 個 AI</p>{bars(ts)}</section>" if ts
                    else f"<h2>{e(name)}</h2><section><p>還沒有任務</p></section>")
-    out.append("<h2>每種 AI 的手法</h2><section class=t><table><tr><th>誰</th><th>次數</th><th>一次幾分鐘</th><th>時間最多的四種手法</th><th>讀到別人讀過的</th><th>開工到第一次改檔</th></tr>")
+    out.append("<h2>每種 AI 的手法</h2><section class=t><table><tr><th>誰</th><th>次數</th><th>一次幾分鐘</th><th>時間最多的四種手法</th><th>讀到別人讀過的同一行</th><th>開工到第一次改檔</th></tr>")
     for role, n, m, share, again, edit in cards(runs):
         out.append(f"<tr><td>{ROLES[role]}</td><td>{n}</td><td>{m:.0f}</td><td>{'、'.join(f'{k} {v:.0%}' for v, k in share)}</td><td>{f'{again:.0%}' if again is not None else '—'}</td><td>{f'{edit:.0f} 分' if edit is not None else '—'}</td></tr>")
     out.append("</table></section><h2>每個任務（小時）</h2><section class=t><table><tr><th>任務</th><th>開始</th>" + "".join(f"<th>{x}</th>" for x in names) + "</tr>")
