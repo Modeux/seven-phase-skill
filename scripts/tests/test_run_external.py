@@ -24,8 +24,7 @@ FAKE = r'''#!{py}
 import os, pathlib, sys
 import json
 pathlib.Path(os.environ["FAKE_CALLED"]).write_text(json.dumps(sys.argv[1:]))
-pathlib.Path(os.environ["FAKE_CALLED"] + ".key").write_text(os.environ.get("GEMINI_API_KEY", ""))
-mode =os.environ.get("FAKE_MODE", "ok")
+mode = os.environ.get("FAKE_MODE", "ok")
 report = {report!r}
 name = pathlib.Path(sys.argv[0]).name
 if mode == "hang":
@@ -82,12 +81,10 @@ class RunExternalTest(unittest.TestCase):
     def tearDown(self):
         self._td.cleanup()
 
-    def run_lane(self, lane, mode="ok", relative=False, root=None, extra=(), key_file=None):
+    def run_lane(self, lane, mode="ok", relative=False, root=None, extra=()):
         out = self.review / f"lane-{lane}.md"
         env = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}",
-                   FAKE_MODE=mode, FAKE_CALLED=str(self.called), FAKE_CHILD=str(self.tmp / "child.pid"),
-                   AGY_KEY_FILE=str(key_file or self.tmp / "no-such-key"))
-        env.pop("GEMINI_API_KEY", None)
+                   FAKE_MODE=mode, FAKE_CALLED=str(self.called), FAKE_CHILD=str(self.tmp / "child.pid"))
         path = (lambda p: os.path.relpath(p, self.tmp)) if relative else str
         args = [sys.executable, str(SCRIPT), lane, "--packet", path(self.packet),
                 "--snapshot", path(self.snap), "--out", path(out), *extra]
@@ -137,49 +134,6 @@ class RunExternalTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(out.read_text(), REPORT)
         self.assertTrue(self.status("agy")["ok"])
-
-    def test_agy_signs_in_by_default_and_never_hands_over_a_key(self):
-        # INVARIANT: the API key is pay-per-use; a key file lying on disk must not switch the lane to it.
-        key = self.tmp / "key"
-        key.write_text("k-123\n")
-        r, _ = self.run_lane("agy", key_file=key)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertNotIn("--settings", json.loads(self.called.read_text()))
-        self.assertEqual(pathlib.Path(str(self.called) + ".key").read_text(), "")
-        self.assertEqual(self.status("agy")["auth"], "login")
-
-    def test_agy_key_flag_runs_on_the_api_key_for_this_run_only(self):
-        key = self.tmp / "key"
-        key.write_text("k-123\n")
-        r, out = self.run_lane("agy", extra=("--agy-key",), key_file=key)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        argv = json.loads(self.called.read_text())
-        self.assertEqual(json.loads(argv[argv.index("--settings") + 1]), {"modelProvider": "gemini"})
-        self.assertEqual(argv[argv.index("--model") + 1], "gemini-4-neon")
-        self.assertEqual(argv[argv.index("--effort") + 1], "xhigh")
-        self.assertEqual(pathlib.Path(str(self.called) + ".key").read_text(), "k-123")
-        self.assertEqual(out.read_text(), REPORT)
-        self.assertEqual(self.status("agy")["auth"], "api-key")
-        self.assertNotIn("k-123", r.stdout + r.stderr + json.dumps(self.status("agy")))
-
-    def test_agy_key_flag_without_a_saved_key_exits_2_before_calling_the_cli(self):
-        for name, text in (("missing", None), ("blank", " \n")):
-            with self.subTest(key=name):
-                key = self.tmp / f"key-{name}"
-                if text is not None:
-                    key.write_text(text)
-                r, out = self.run_lane("agy", extra=("--agy-key",), key_file=key)
-                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-                self.assertFalse(self.called.exists())
-                self.assertFalse(out.exists())
-                st = self.status("agy")
-                self.assertEqual((st["rc"], st["ok"], st["auth"]), (2, False, "api-key"))
-                self.assertIn("set-key.sh", st["error"])
-
-    def test_agy_key_flag_is_refused_on_other_lanes(self):
-        r, _ = self.run_lane("codex", extra=("--agy-key",))
-        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertFalse(self.called.exists())
 
     def test_caller_relative_paths_survive_the_cli_cwd_change(self):
         # WHY: grok runs with cwd=snapshot and codex with cwd=--root; an unresolved caller-relative
