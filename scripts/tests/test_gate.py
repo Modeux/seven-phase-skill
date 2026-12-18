@@ -150,30 +150,6 @@ class GoVerdictTest(Harness):
         self.assertIn(" NO-TESTS ", r.first)
         self.assertIn("internal/tag", r.stdout)
 
-    def test_any_pkg_lets_a_filter_match_in_only_some_of_the_named_packages(self):
-        r = self.go("go_multi_partial", "--pkg", LOGGER, "--pkg", "./internal/tag", "--run", "TestZZOk", "--any-pkg")
-        self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn(" GREEN ", r.first)
-        self.assertEqual(sorted(self.summary_of(r)["packages"].values()), [0, 1])
-
-    def test_any_pkg_still_refuses_a_run_name_that_matched_nowhere(self):
-        r = self.go("go_multi_partial", "--pkg", LOGGER, "--pkg", "./internal/tag", "--run", "TestZZOk", "--run", "TestTypo",
-                    "--any-pkg")
-        self.assertEqual(r.returncode, 3, r.stdout)
-        self.assertEqual(self.summary_of(r)["run_unmatched"], ["TestTypo"])
-
-    def test_any_pkg_still_refuses_a_run_in_which_no_test_ran(self):
-        r = self.go("go_no_tests", "--pkg", LOGGER, "--pkg", "./internal/tag", "--run", "TestZZOk", "--any-pkg")
-        self.assertEqual(r.returncode, 3, r.stdout)
-        self.assertIn(" NO-TESTS ", r.first)
-
-    def test_any_pkg_without_run_is_a_tool_error(self):
-        for extra in ([], ["--vet"]):
-            with self.subTest(extra):
-                r = self.go("go_multi_partial", "--pkg", LOGGER, "--any-pkg", *extra)
-                self.assertEqual(r.returncode, 2, r.stdout)
-                self.assertIn("--any-pkg", r.stdout)
-
     def test_wildcard_package_with_zero_tests_is_allowed(self):
         r = self.go("go_multi_partial", "--pkg", "./internal/...", "--run", "TestZZOk")
         self.assertEqual(r.returncode, 0, r.stdout)
@@ -190,6 +166,18 @@ class GoVerdictTest(Harness):
         self.assertEqual(self.summary_of(r)["run_unmatched"], ["TestZZSub/nomatch"])
         r = self.go("go_red", "--pkg", LOGGER, "--run", "TestZZFail", "--run", "TestZZSub/bad_one")
         self.assertEqual(self.summary_of(r)["run_unmatched"], [])
+
+    def test_a_real_red_beside_a_name_that_matched_nothing_is_not_the_expected_red(self):
+        for typo in (["--run", "^TestZZFail$", "--run", "^TestTypo$"], ["--run", "^TestZZFail$|^TestTypo$"]):
+            with self.subTest(typo):
+                r = self.go("go_red", "--pkg", LOGGER, *typo, "--expect", "red")
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn(" RED ", r.first)  # the real failure still shows
+                self.assertEqual(self.summary_of(r)["run_unmatched"], ["^TestTypo$"])
+                self.assertIn("not the expected red", r.stdout)
+                self.assertEqual(self.summary_of(r)["exit"], 1)
+        r = self.go("go_red", "--pkg", LOGGER, "--run", "^TestZZFail$", "--expect", "red")
+        self.assertEqual(r.returncode, 0, r.stdout)
 
     def test_exit_zero_cannot_override_a_failed_test(self):
         self.fake(go={"file": str(FIXTURES / "go_red.jsonl"), "rc": 0})

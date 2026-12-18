@@ -49,8 +49,10 @@ alone; a --only run prints `NARROW (--only)`), then names the mutations `test:` 
 with. fell_back = fb_survived + fb_missed + fb_unusable. fb_survived: `test:` let the mutant through as well, so only
 the whole run could say so; that is a finding, not a cost of the subset. fb_missed: `test:` killed what the subset let
 through, so the subset left out the test that catches it. fb_unusable: the subset never judged the mutant (not green
-unmutated, no test, no slot, refused), or `test:` did not decide; read that mutation's `narrow result:` line.
-A go subset runs with gate.py's --any-pkg: when `test:` names several packages, a --run need only match in one.
+unmutated, no test, no slot, refused), its kill came only from parents of known-red tests, or `test:` was INVALID;
+the mutation's `narrow result:` and `result` lines say which, and only the first is a narrow: to rewrite.
+gate.py wants a test in every package a command names, so a go narrow: that matches none in one of several --pkg
+could never decide; it is a tool error before anything runs, naming the packages.
 
 Go files under a go test use -overlay: the tree is never written, so this works on any tree and alongside other
 overlay runs. Everything else is written into the tree, run, and restored, which is refused on the main checkout
@@ -115,6 +117,7 @@ FORBIDDEN_TEST_FLAGS = ("--tree", "--out", "--expect", "--label")
 EVIDENCE_CAP = 256 * 1024
 MAX_ROWS = 25
 LOCK_NAME = "mutate.lock"
+GO_TEST_FUNC_RE = re.compile(r"^func ((?:Test|Example|Fuzz)\w*)\(", re.M)
 LOAD_ERROR_RE = re.compile(r"\b(SyntaxError|IndentationError|ImportError|ModuleNotFoundError)\b")
 TEMP_PREFIX = ".mutate-tmp-"
 # WHY: macOS Docker Desktop bind mounts can serve new content with the old length right after a host write;
@@ -341,7 +344,8 @@ def _narrow_values(mode, flag, extra, where):
     for v in values:
         if not v.strip():
             raise ToolError(f"{where}: narrow: an empty {flag} picks every test, so it is no subset")
-        # WHY here: gate.py refuses it too, but only at run time, where the refusal would quietly hand the mutant to test:.
+        # WHY refused though gate.py splits a plain `A|B`: the checks here read one value as one name, and a pattern
+        # gate.py refuses would only be found at run time, quietly handing the mutant to test:.
         if mode == "go" and "|" in v:
             raise ToolError(f"{where}: narrow: --run {v}: `|` is not allowed; repeat the flag instead: --run A --run B")
     return values
@@ -377,12 +381,48 @@ def _run_by_whole(ns, raw):
     return not name.endswith(".py") or fnmatch.fnmatch(name, "test_*.py") or fnmatch.fnmatch(name, "*_test.py")
 
 
+def _go_packages_unmatched(root, m):
+    """The packages a go test: names in which no test matches narrow:, when it names more than one."""
+    backend = os.path.join(root, "backend-golang")
+    pkgs = [gate._norm_pkg(backend, root, p) for p in gate.parse_args(list(m.test) + ["--tree", root]).pkg]
+    # WHY: gate.py asks nothing of a wildcard, and a lone package that runs no test already falls back by itself.
+    pkgs = [p for p in pkgs if not p.endswith("...")]
+    if len(pkgs) < 2:
+        return []
+    try:
+        patterns = [re.compile(v.split("/", 1)[0]) for v in m.filters]
+    except re.error:
+        # WHY: Go's RE2 accepts syntax Python rejects; the subset's unmutated run decides then.
+        return []
+    out = []
+    for pkg in pkgs:
+        names = set()
+        for f in pathlib.Path(backend, pkg).glob("*_test.go"):
+            # Build tags are not read: a test behind one counts as present, so a doubt never refuses a manifest.
+            names.update(GO_TEST_FUNC_RE.findall(f.read_text(encoding="utf-8", errors="replace")))
+        if not any(p.search(n) for p in patterns for n in names):
+            out.append(pkg)
+    return out
+
+
 def _check_narrow_scope(root, mutations):
-    """Refuse a narrow: path the tree would resolve past test:'s rules, or a config that collects otherwise."""
+    """Refuse a narrow: that could never decide, a path the tree would resolve past test:'s rules, or a config that
+    collects otherwise."""
     configs = {}
     for m in mutations:
         mode = m.test[0]
-        if not m.narrow or mode == "go":
+        if not m.narrow:
+            continue
+        if mode == "go":
+            # WHY an error, not a fall-back: 41 of 103 review-stage fall-backs on record were this. The subset is
+            # NO-TESTS before any mutation, so every such mutant ran the whole test: and only the report said so.
+            unmatched = _go_packages_unmatched(root, m)
+            if unmatched:
+                raise ToolError(
+                    f"{m.name} narrow: {' '.join(m.filters)} matches no test in {', '.join(unmatched)}, and gate.py wants "
+                    "one in every package test: names, so this subset could never decide. Give the mutation its own "
+                    "`test:` line, the same command with only the --pkg that hold those tests (a survivor there still "
+                    "has to be run under the full command before it is reported as a gap), or drop its narrow:")
             continue
         base = "angular-workspace" if mode == "fe" else "ai-service"
         for raw in m.filters:
@@ -757,6 +797,10 @@ class Runner:
             load_error = _pytest_load_error(s)
             if load_error:
                 return "INVALID", [], f"gate RED, but the mutant did not load: {load_error}"
+            # WHY only without a baseline: a green one has already matched every --run, so a name that goes missing
+            # under the mutant is a subtest its failing parent never reached. Without one it may be a misspelling.
+            if s.get("run_unmatched") and self.args.no_baseline:
+                return "INVALID", [], f"gate RED, but --run {s['run_unmatched'][0]} matched no test"
             return "KILLED", s["failed"], ""
         if verdict in ("GREEN", "RED-KNOWN"):
             return "SURVIVED", [], f"gate {verdict}"
@@ -866,12 +910,6 @@ class Runner:
         ran is False when a stop came first or the command was not green unmutated: the mutant was never applied."""
         if self.stop or self.fatal:
             return Attempt("INVALID", [], f"not run: {self.stop or 'earlier restore failed'}", None, False, False)
-        # WHY: a subset names tests while `test:` may name several packages, and a name lives in only some of them.
-        # Without --any-pkg gate.py calls each other package NO-TESTS, the subset is never green unmutated, and every
-        # such mutant goes to `test:` (41 of 103 review-stage fall-backs on record were this). A kill still needs a
-        # real red, and every --run must still match somewhere.
-        if m.narrow is not None and test is m.narrow and test[0] == "go":
-            test = list(test) + ["--any-pkg"]
         if not self.args.no_baseline:
             ok, why = self.baseline(test)
             if not ok:

@@ -2,7 +2,7 @@
 """Run a test gate (Go, Angular, ai-service) and report one verdict nothing can misread as green.
 
 Usage:
-  python3 gate.py go --tree T [--pkg P ...] [--run NAME ...] [--any-pkg] [--integ] [--race] [--all] [--timeout D]
+  python3 gate.py go --tree T [--pkg P ...] [--run NAME ...] [--integ] [--race] [--all] [--timeout D]
                      [--overlay F] [--tags-off] [--build|--vet [--tags T]] [--max-wait S] [--no-shard]
   python3 gate.py fe --tree T --project frontend|admin [--include PATH ...] [--timeout D] [--max-wait S]
   python3 gate.py fe-build --tree T --project frontend|admin [--timeout D] [--max-wait S]
@@ -18,9 +18,7 @@ Shared: --out FILE (default <T>/tmp/gate/<mode>-<time>.out), --expect red|green,
 
 go: runs in <T>/backend-golang without GOROOT. --run repeats, one name each: --run '^TestA$' --run '^TestB$'.
     A plain `A|B` in one --run (no group, class, backslash or `/`) is read as --run A --run B, each name checked
-    on its own; any other `|` is a tool error. --any-pkg, with --run: a --pkg in which no --run matched is not
-    NO-TESTS, though every --run must still match in some package (a filter over several packages; recv.py
-    refuses it, since a package that ran nothing is not covered). --integ adds
+    on its own; any other `|` is a tool error. --integ adds
     -tags integration and a dockerslot (-timeout 1500s); --all implies it, takes every slot (--max-wait 1800,
     -timeout 2400s, ./...). --tags T passes -tags T to --build or --vet only, to compile files behind other tags.
     --pkg accepts ./internal/x, internal/x, backend-golang/internal/x or an absolute path.
@@ -90,10 +88,11 @@ golangci prints it, no line number; an issue is listed when path and linter are 
 Verdicts: GREEN | RED | RED-KNOWN | BUILD-FAIL | NO-TESTS | INCOMPLETE | SLOT-TIMEOUT.
 RED means an assertion failed: compile errors are BUILD-FAIL; panics, timeouts, kills, tests that started
 without ending and unhandled errors off the list are INCOMPLETE. A --run name that matched nothing or only skipped
-tests, or an explicit --pkg with zero tests (unless --any-pkg), is NO-TESTS even when something else passed or every
+tests, or an explicit --pkg with zero tests, is NO-TESTS even when something else passed or every
 red is on the list.
 
-Exit: 0 matches the expectation (default green; RED-KNOWN counts as green, --expect red needs a new RED);
+Exit: 0 matches the expectation (default green; RED-KNOWN counts as green, --expect red needs a new RED
+      and a test for every --run);
       1 does not match; 2 tool error; 3 NO-TESTS; 4 INCOMPLETE; 75 gave up waiting for a slot (docker or fe).
 
 First stdout line: GATE <mode> <verdict> pass=N fail=N skip=N <sec>s out=<path>. Full text goes to --out and
@@ -264,7 +263,6 @@ def _build_parser():
     go = mode("go")
     go.add_argument("--pkg", action="append", default=[])
     go.add_argument("--run", action="append", default=[])
-    go.add_argument("--any-pkg", dest="any_pkg", action="store_true")
     go.add_argument("--integ", action="store_true")
     go.add_argument("--race", action="store_true")
     go.add_argument("--all", action="store_true")
@@ -492,7 +490,7 @@ def _package_key(import_path, module):
     return import_path
 
 
-def parse_go_stream(path, rc, requested=(), run_patterns=(), module=None, any_pkg=False):
+def parse_go_stream(path, rc, requested=(), run_patterns=(), module=None):
     res = Result()
     pkgs, tests, raw_lines, build_lines = {}, {}, [], []
     build_failed = False
@@ -608,9 +606,7 @@ def parse_go_stream(path, rc, requested=(), run_patterns=(), module=None, any_pk
     if rc != 0 and not res.failed and not res.incomplete and not res.build:
         res.incomplete.append(f"go exited rc={rc} but the stream shows no failure")
 
-    # WHY any_pkg: a --run over several packages matches in the ones that hold the test and nowhere else. The
-    # per-pattern check below still demands a match somewhere, and _verdict still demands a test that ran.
-    for req in () if any_pkg and run_patterns else requested:
+    for req in requested:
         tail = req.rstrip("/")
         if tail.endswith("...") or tail in (".", "./"):
             continue
@@ -1208,10 +1204,6 @@ def _validate_go(ns, tree):
         # WHY: the unmatched check reads one --run as one name, so a typo on either side of `|` would pass unseen.
         # parse_args has already split the plain `A|B`; what is left has a group, a class, a level or an empty side.
         raise ToolError(f"--run {piped}: this `|` cannot be read as whole names; repeat the flag instead: --run A --run B")
-    if ns.any_pkg and not ns.run:
-        raise ToolError("--any-pkg only applies with --run; without a filter a --pkg that runs no test is NO-TESTS")
-    if ns.any_pkg and (ns.build or ns.vet):
-        raise ToolError("--any-pkg only applies to test runs")
     if ns.integ and not ns.all and not ns.pkg and not (ns.build or ns.vet):
         raise ToolError("--integ without --pkg would run every package on one slot; use --all or name packages")
     if ns.timeout and not DURATION_RE.match(ns.timeout):
@@ -1599,7 +1591,7 @@ def _verdict(res, known):
     return "RED-KNOWN" if res.known_unhandled else "GREEN"
 
 
-def _exit_code(verdict, expect):
+def _exit_code(verdict, expect, unmatched=()):
     if verdict == "NO-TESTS":
         return EXIT_NO_TESTS
     if verdict == "INCOMPLETE":
@@ -1607,7 +1599,9 @@ def _exit_code(verdict, expect):
     if verdict == "SLOT-TIMEOUT":
         return EXIT_SLOT
     if expect == "red":
-        return 0 if verdict == "RED" else EXIT_MISMATCH
+        # WHY unmatched: RED stays the verdict so a real failure is never hidden, but --expect red asks for proof that
+        # the named tests fail, and a misspelt one beside a real red proves nothing.
+        return 0 if verdict == "RED" and not unmatched else EXIT_MISMATCH
     return 0 if verdict in ("GREEN", "RED-KNOWN") else EXIT_MISMATCH
 
 
@@ -1736,7 +1730,7 @@ def _prepare(ns):
             return kind, argv, cwd, lambda p, rc: parse_plain_build(p, rc, "go"), None
         requested = [_norm_pkg(cwd, tree, p) for p in ns.pkg]
         module = _go_module(cwd)
-        return "go", argv, cwd, lambda p, rc: parse_go_stream(p, rc, requested, ns.run, module, ns.any_pkg), None
+        return "go", argv, cwd, lambda p, rc: parse_go_stream(p, rc, requested, ns.run, module), None
     if ns.mode == "lint":
         patterns = _validate_lint(ns, tree)
         return "lint", lint_argv(ns, tree, patterns), tree, None, _duration_seconds(ns.timeout)
@@ -2178,7 +2172,7 @@ def _run_gate(ns):
         res.notes.append(own_note)
 
     summary = {
-        "mode": mode, "tree": tree, "verdict": verdict, "exit": _exit_code(verdict, ns.expect),
+        "mode": mode, "tree": tree, "verdict": verdict, "exit": _exit_code(verdict, ns.expect, res.run_unmatched),
         "expect": ns.expect, "pass": res.passed, "fail": res.failed, "skip": res.skipped,
         "failed": [f["name"] for f in res.failures],
         "failures": res.failures,
@@ -2264,6 +2258,8 @@ def render(s):
         lines += [_short(x) for x in s["no_tests"][:6]]
     elif s["run_unmatched"]:
         lines.append(_names_line("--run matched nothing:", s["run_unmatched"]))
+        if s["expect"] == "red" and s["verdict"] == "RED":
+            lines.append("not the expected red: a --run name that matched no test proves no failure; fix the name and run again")
     lines += [_short(x) for x in s["notes"]]
     known = s["known_red"]
     if s["known_red_file"]:

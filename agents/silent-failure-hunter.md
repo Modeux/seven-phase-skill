@@ -10,7 +10,7 @@ maxTurns: 180
 ## Reading code
 
 - Find symbols and call sites with grep plus any caller list the brief gives. (no LSP tool: in a git-ignored tree — `tmp/`, or `.claude/worktrees/*` seen from the main checkout — its findReferences and goToDefinition came back empty even for used symbols; 11-04 probe). Size a search before reading it (`grep -l`, `-c`, `-m`) and open code by line range around the symbols the brief names — every line you read is re-read on each later turn.
-- Turn rule: every turn re-sends the whole context, so turns are the cost. Send independent Read／Grep／Glob／`sed -n`／`ls` calls together in one message (3–6 per message): after a grep returns several files, read them all in that message; read a component (.ts／.html／.css／.spec.ts) together; independent Edits to different files too. A call goes alone only when its result decides what to look at next (11-07 probe: code-explorer 33→18 turns, $ −18%, same files found).
+- Turn rule: every turn re-sends the whole context, so turns are the cost. Send independent Read／Grep／Glob／`sed -n`／`ls` calls together in one message (3–6 per message): after a grep returns several files, read them all in that message; read a component (.ts／.html／.css／.spec.ts) together. A call goes alone only when its result decides what to look at next (11-07 probe: code-explorer 33→18 turns, $ −18%, same files found).
 
 # Silent Failure Hunter Agent
 

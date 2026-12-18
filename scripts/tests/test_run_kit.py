@@ -79,7 +79,7 @@ class KitCase(unittest.TestCase):
         return summary["steps"][0]
 
 
-class IndexContract(unittest.TestCase):
+class IndexCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -98,6 +98,44 @@ class IndexContract(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         return json.loads(p.stdout)
 
+    def replay(self, *args):
+        return subprocess.run([*self.command, *args], cwd=self.root, capture_output=True, text=True, timeout=15)
+
+    def fake_browser(self):
+        # WHY: the real browser cannot expose the exact wait, viewport and route call sequence, or a deterministic pending goto.
+        pw = self.root / "angular-workspace/node_modules/@playwright/test"
+        pw.mkdir(parents=True)
+        (self.kit / "login.js").write_text("async () => ({ok:true})")
+        (pw / "index.js").write_text("""
+          const fs = require('node:fs');
+          const calls = [];
+          const pause = () => new Promise(resolve => setTimeout(resolve, 3));
+          let guard;
+          const page = {
+            calls, on() {}, url: () => 'http://example.test/', viewportSize: () => ({width:1280,height:800}),
+            async route(p, g) { calls.push('guard'); guard = g; },
+            async unroute() { calls.push('unguard'); guard = null; },
+            async waitForLoadState(state, opts) { calls.push([state,opts.timeout]); await pause(); },
+            async goto(url, opts) { calls.push(opts.waitUntil); await pause(); },
+            locator: () => ({ evaluateAll: async () => ['one','two'], nth: () => ({focus: async () => calls.push('focus')}) }),
+            keyboard: { async press(key) {
+              calls.push(key);
+              guard({request: () => ({method: () => 'POST', url: () => 'http://example.test/save'}),
+                     abort: () => calls.push('abort')});
+              await pause();
+            }},
+            async evaluate(fn) { if (String(fn).includes('activeElement')) return 'BODY'; calls.push('settle'); },
+            async setViewportSize(v) { calls.push(v.width); await pause(); },
+            async screenshot(opts) { fs.writeFileSync(opts.path, 'shot'); await pause(); },
+          };
+          const context = {setDefaultTimeout(){}, setDefaultNavigationTimeout(){}, newPage: async () => page,
+                           storageState: async opts => fs.writeFileSync(opts.path, '{}')};
+          exports.chromium = {launch: async () => ({newContext: async () => context, close: async () => {},
+                                                   browserType: () => ({name: () => 'chromium'})})};
+        """)
+
+
+class IndexContract(IndexCase):
     def test_old_partial_evidence_nested_failures_and_missing_files_are_read_only(self):
         result = {"ok": True, "checks": {"top": False, "unknown": None}, "actual": {"top": 0},
                   "rows": [{"result": {"checks": {"saved": False}, "focusDrops": [{"button": "送出"}],
@@ -176,42 +214,6 @@ class IndexContract(unittest.TestCase):
         p = self.replay("--plan", str(plan))
         self.assertEqual(p.returncode, 1)
         self.assertIn("SyntaxError", self.query()["fatal"])
-
-    def replay(self, *args):
-        return subprocess.run([*self.command, *args], cwd=self.root, capture_output=True, text=True, timeout=15)
-
-    def fake_browser(self):
-        # WHY: the real browser cannot expose the exact wait, viewport and route call sequence, or a deterministic pending goto.
-        pw = self.root / "angular-workspace/node_modules/@playwright/test"
-        pw.mkdir(parents=True)
-        (self.kit / "login.js").write_text("async () => ({ok:true})")
-        (pw / "index.js").write_text("""
-          const fs = require('node:fs');
-          const calls = [];
-          const pause = () => new Promise(resolve => setTimeout(resolve, 3));
-          let guard;
-          const page = {
-            calls, on() {}, url: () => 'http://example.test/', viewportSize: () => ({width:1280,height:800}),
-            async route(p, g) { calls.push('guard'); guard = g; },
-            async unroute() { calls.push('unguard'); guard = null; },
-            async waitForLoadState(state, opts) { calls.push([state,opts.timeout]); await pause(); },
-            async goto(url, opts) { calls.push(opts.waitUntil); await pause(); },
-            locator: () => ({ evaluateAll: async () => ['one','two'], nth: () => ({focus: async () => calls.push('focus')}) }),
-            keyboard: { async press(key) {
-              calls.push(key);
-              guard({request: () => ({method: () => 'POST', url: () => 'http://example.test/save'}),
-                     abort: () => calls.push('abort')});
-              await pause();
-            }},
-            async evaluate(fn) { if (String(fn).includes('activeElement')) return 'BODY'; calls.push('settle'); },
-            async setViewportSize(v) { calls.push(v.width); await pause(); },
-            async screenshot(opts) { fs.writeFileSync(opts.path, 'shot'); await pause(); },
-          };
-          const context = {setDefaultTimeout(){}, setDefaultNavigationTimeout(){}, newPage: async () => page,
-                           storageState: async opts => fs.writeFileSync(opts.path, '{}')};
-          exports.chromium = {launch: async () => ({newContext: async () => context, close: async () => {},
-                                                   browserType: () => ({name: () => 'chromium'})})};
-        """)
 
     def test_timing_preserves_the_probe_sequence_and_keeps_unreturned_evidence(self):
         self.fake_browser()
@@ -340,7 +342,7 @@ class IndexContract(unittest.TestCase):
         self.assertIn("setup-FAIL.png", self.query()["missing"])
 
 
-class AwaitContract(IndexContract):
+class AwaitContract(IndexCase):
     """--await answers for the run whose stdout file it is given, and only for that run."""
 
     def start(self, name, wait_ms=0, ok=True):
@@ -378,7 +380,7 @@ class AwaitContract(IndexContract):
         p = self.await_run(out)
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertEqual(proc.wait(timeout=10), 1)
-        self.assertRegex(p.stdout.splitlines()[0], r"^KIT ENDED id=\S+ exit=1 complete=\S+ steps: FAIL=1 index=.+/r1/run/index\.json$")
+        self.assertRegex(p.stdout.splitlines()[0], r"^KIT ENDED id=\S+ exit=1 complete=\S+ started=\S+ finished=\S+ steps: FAIL=1 index=.+/r1/run/index\.json$")
         self.assertIn("rerun: --steps step-a.js", p.stdout)
         self.assertFalse((self.run_dir / "running.json").exists())
         self.assertEqual(json.loads(self.index.read_text())["runId"], self.started_id(out))
@@ -417,6 +419,8 @@ class AwaitContract(IndexContract):
         run_id = self.started_id(out)
         proc.kill()
         proc.wait(timeout=10)
+        marker = json.loads((self.run_dir / "running.json").read_text())
+        self.assertEqual(marker["runId"], run_id)
         p = self.await_run(out)
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
         self.assertTrue(p.stdout.startswith(f"KIT AWAIT-ENDED id={run_id} "), p.stdout)
@@ -425,6 +429,102 @@ class AwaitContract(IndexContract):
         p = self.await_run(other, max_s=1)
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
         self.assertTrue(p.stdout.startswith("KIT AWAIT-NO-RUN "), p.stdout)
+
+    def test_a_second_run_into_a_round_that_is_still_being_written_is_refused(self):
+        self.fake_browser()
+        proc, out_a = self.start("a.out", wait_ms=2500)
+        id_a = self.started_id(out_a)
+        b, out_b = self.start("b.out")
+        self.assertEqual(b.wait(timeout=30), 2, out_b.read_text())
+        self.assertTrue(out_b.read_text().startswith(f"KIT BUSY run={self.run_dir}: run {id_a} "), out_b.read_text())
+        refused = self.await_run(out_b)
+        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        self.assertIn("KIT BUSY", refused.stdout)
+        p = self.await_run(out_a)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue(p.stdout.startswith(f"KIT ENDED id={id_a} exit=0 "), p.stdout)
+        self.assertEqual(proc.wait(timeout=10), 0)
+        self.assertEqual([f.name for f in self.run_dir.glob("running.json*")], [])
+
+    def test_of_many_starts_at_once_one_holds_the_round(self):
+        self.fake_browser()
+        # a killed run's marker is in the way, so every start has to clear it first
+        (self.run_dir / "running.json").write_text(json.dumps({"runId": "dead", "pid": 2 ** 30, "startedAt": "2026-12-18T00:00:00Z"}))
+        runs = [self.start(f"{i}.out", wait_ms=4000) for i in range(6)]
+        codes = sorted(proc.wait(timeout=60) for proc, _ in runs)
+        self.assertEqual(codes, [0, 2, 2, 2, 2, 2], [out.read_text() for _, out in runs])
+
+    def test_a_marker_whose_pid_now_belongs_to_another_program_is_not_a_live_run(self):
+        self.fake_browser()
+        marker = {"runId": "old", "pid": os.getpid(), "startedAt": "2020-01-01T00:00:00Z"}  # this process is younger
+        (self.run_dir / "running.json").write_text(json.dumps(marker))
+        out = self.root / "old.out"
+        out.write_text(f"KIT START run={self.run_dir} id=old\n")
+        p = self.await_run(out, max_s=3)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertTrue(p.stdout.startswith("KIT AWAIT-ENDED id=old "), p.stdout)
+        self.assertEqual(self.replay().returncode, 0)
+
+    def test_a_run_told_to_stop_is_not_over_until_its_process_is(self):
+        self.fake_browser()
+        # another SIGTERM listener, as Playwright's own cleanup is, holds the process a while after the index is saved
+        (self.kit / "login.js").write_text(
+            "async () => { process.on('SIGTERM', () => setTimeout(() => process.exit(143), 2500)); return {ok:true}; }")
+        proc, out = self.start("bg.out", wait_ms=20000)
+        deadline = time.time() + 30
+        while not (self.run_dir / "console.log").exists() and time.time() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.5)  # login.js has registered its listener
+        proc.send_signal(signal.SIGTERM)
+        while not self.index.exists() and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertIsNone(json.loads(self.index.read_text())["exitCode"])
+        p = self.await_run(out, max_s=1)
+        self.assertEqual(p.returncode, 124, p.stdout + p.stderr)
+        p = self.await_run(out)
+        self.assertEqual(p.returncode, 143, p.stdout + p.stderr)
+        self.assertIn(" exit=143 ", p.stdout.splitlines()[0])
+        self.assertIn("INTERRUPTED 01-step-a", p.stdout)
+
+    def test_a_file_that_several_runs_were_appended_to_answers_for_the_last(self):
+        self.fake_browser()
+        _, out_a = self.start("a.out")
+        self.assertEqual(self.await_run(out_a).returncode, 0)
+        _, out_b = self.start("b.out")
+        self.assertEqual(self.await_run(out_b).returncode, 0)
+        both = self.root / "both.out"
+        both.write_text(out_a.read_text() + out_b.read_text())
+        p = self.await_run(both)
+        self.assertTrue(p.stdout.startswith(f"KIT ENDED id={self.started_id(out_b)} "), p.stdout)
+        both.write_text(out_b.read_text() + "KIT START run=/nowhere id=half")  # no newline yet: not a line to act on
+        p = self.await_run(both)
+        self.assertTrue(p.stdout.startswith(f"KIT ENDED id={self.started_id(out_b)} "), p.stdout)
+
+    def test_a_failure_far_above_the_tail_is_still_reported(self):
+        self.fake_browser()
+        (self.kit / "step-0.js").write_text("async () => ({ok:false})")
+        for i in range(1, 31):
+            (self.kit / f"step-{i:02}x.js").write_text("async () => ({ok:true})")
+        _, out = self.start("bg.out")
+        p = self.await_run(out)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("\nFAIL  01-step-0 ", p.stdout)
+        self.assertLess(len(p.stdout.splitlines()), 25)
+
+    def test_query_refuses_a_round_a_later_run_has_started_to_overwrite(self):
+        self.fake_browser()
+        _, out_a = self.start("a.out")
+        self.assertEqual(self.await_run(out_a).returncode, 0)
+        self.assertEqual(self.query()["runId"], self.started_id(out_a))
+        proc, out_b = self.start("b.out", wait_ms=20000)
+        id_b = self.started_id(out_b)
+        for when in ("running", "killed"):
+            with self.subTest(when):
+                p = subprocess.run(["node", str(RUN_KIT), "--query", str(self.run_dir)], text=True, capture_output=True, timeout=10)
+                self.assertEqual(p.returncode, 2, p.stdout)
+                self.assertIn(f"run {id_b} has written here since", p.stderr)
+            proc.kill()
+            proc.wait(timeout=10)
 
 
 class StepContract(KitCase):

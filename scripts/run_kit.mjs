@@ -19,8 +19,12 @@
 // what that run printed, and exits with its code. The file is the one the background launch named (`Output is being
 // written to: …`) or your own `> file` redirect. Past --await-max seconds it prints `KIT AWAIT-RUNNING` and exits
 // 124: call it again. `KIT AWAIT-ENDED` (exit 2): the run died without a result. `KIT AWAIT-NO-RUN` (exit 2): the
-// file never showed a `KIT START` line. A --steps rerun into the same round is told apart by its run id, so the
-// answer is never an earlier run's.
+// file never showed a `KIT START` line. A --steps rerun into the same round is told apart by its run id. Give every
+// launch a file of its own: until a reused one is truncated it still names the run before, whose start and finish
+// times `KIT ENDED` prints.
+// One run per round at a time: a second one while the first is alive prints `KIT BUSY` and exits 2, since both
+// write the same summary.json, step files and screenshots.
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -39,6 +43,7 @@ function arg(name, def) {
 const AWAIT_DEFAULT_MAX_S = 165;
 // WHY 60: the first stdout line comes after Node has loaded Playwright, seconds on a loaded machine.
 const AWAIT_START_GRACE_S = 60;
+const AWAIT_TAIL_LINES = 20;
 if (arg('await')) process.exit(await awaitRun(String(arg('await')), Number(arg('await-max', AWAIT_DEFAULT_MAX_S))));
 
 if (arg('query')) {
@@ -67,8 +72,7 @@ fs.mkdirSync(runDir, { recursive: true });
 // goes. A waiter that has read the line therefore finds a live marker or this run's index, never a gap between.
 const runId = `${Date.now().toString(36)}-${process.pid}`;
 const runningFile = path.join(runDir, 'running.json');
-fs.writeFileSync(`${runningFile}.${process.pid}`, JSON.stringify({ runId, pid: process.pid, startedAt: new Date().toISOString() }));
-fs.renameSync(`${runningFile}.${process.pid}`, runningFile);
+claimRound();
 console.log(`KIT START run=${runDir} id=${runId}`);
 const summary = { round, kit, runId, engine: arg('engine'), device: arg('device') || null, startedAt: new Date().toISOString(), steps: [] };
 const started = performance.now();
@@ -119,10 +123,38 @@ function saveIndex(exitCode) {
     // INVARIANT: an index failure must not turn a failed kit green or change its exit code.
     console.error(`index.json: ${e.message}`);
   }
+  // INVARIANT: the marker goes only when the process is really leaving. On SIGTERM this index is a safeguard written
+  // while Playwright still cleans up; a waiter let through there would report a run that is not over.
+  if (exitCode === null) return;
   try {
-    // WHY only our own: a later run into the same round has put its marker here.
     if (readJSONFile(runningFile)?.runId === runId) fs.unlinkSync(runningFile);
-  } catch { /* the marker is a hint for --await; a dead pid says the same */ }
+  } catch { /* a dead pid tells a waiter the same */ }
+}
+
+// INVARIANT: a hard link either fails or puts the whole marker in place, so two starts can never both hold a round
+// and no reader sees half a marker.
+function claimRound() {
+  const mine = `${runningFile}.${process.pid}`;
+  fs.writeFileSync(mine, JSON.stringify({ runId, pid: process.pid, startedAt: new Date().toISOString() }));
+  for (;;) {
+    try {
+      fs.linkSync(mine, runningFile);
+      fs.unlinkSync(mine);
+      return;
+    } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    const holder = readJSONFile(runningFile);
+    if (holder && pidAlive(holder.pid) && isThatRun(holder)) {
+      fs.unlinkSync(mine);
+      console.log(`KIT BUSY run=${runDir}: run ${holder.runId} (pid ${holder.pid}, since ${holder.startedAt}) is still writing this round; wait for it with --await, or pass another --round`);
+      process.exit(2);
+    }
+    const dead = `${mine}.dead`;
+    try { fs.renameSync(runningFile, dead); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
+    // WHY: two starts can both find the dead marker, and the slower one may have moved away the faster one's new one.
+    const moved = readJSONFile(dead);
+    if (moved && moved.runId !== holder?.runId) { try { fs.linkSync(dead, runningFile); } catch { /* already replaced */ } }
+    fs.unlinkSync(dead);
+  }
 }
 
 function readJSONFile(file) {
@@ -131,6 +163,16 @@ function readJSONFile(file) {
 
 function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+// WHY: a killed run leaves its marker, and its pid can go to another program, which would read as still running for
+// as long as that program lives. A process born after the marker was written is not the one that wrote it.
+function isThatRun({ pid, startedAt }) {
+  try {
+    const born = Date.parse(execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)],
+      { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'ignore'] }).trim());
+    return !(born > Date.parse(startedAt) + 2000);
+  } catch { return true; }
 }
 
 async function awaitRun(file, maxS) {
@@ -143,10 +185,11 @@ async function awaitRun(file, maxS) {
   for (;;) {
     const text = stdoutOf();
     // WHY the stdout file, not the round directory: --steps reruns reuse a round, so the directory alone cannot
-    // tell this run's index.json from the one before it. Only an index carrying this line's id is reported.
-    start = /^KIT START run=(.+) id=(\S+)$/m.exec(text);
+    // tell this run's index.json from the one before it. Only an index carrying this line's id is reported. The last
+    // line counts (a file appended to holds several runs), and only once its newline is there.
+    start = [...text.matchAll(/^KIT START run=(.+) id=(\S+)\r?\n/gm)].at(-1);
     if (start) break;
-    if (Date.now() >= graceEnd) {
+    if (Date.now() >= graceEnd || /^KIT BUSY .*\n/m.test(text)) {
       console.log(`KIT AWAIT-NO-RUN ${file}: no "KIT START" line; pass the file that run's stdout goes to`);
       for (const line of text.trim().split('\n').slice(-5)) if (line) console.log(line);
       return 2;
@@ -154,9 +197,10 @@ async function awaitRun(file, maxS) {
     await sleep(250);
   }
   const [, dir, id] = start;
+  let sameProcess;
   for (;;) {
     const marker = readJSONFile(path.join(dir, 'running.json'));
-    if (!(marker?.runId === id && pidAlive(marker.pid))) break;
+    if (!(marker?.runId === id && pidAlive(marker.pid) && (sameProcess ??= isThatRun(marker)))) break;
     if (Date.now() >= deadline) {
       console.log(`KIT AWAIT-RUNNING id=${id} run=${dir}: still running after ${max}s, call --await again`);
       return 124;
@@ -172,8 +216,12 @@ async function awaitRun(file, maxS) {
   const tally = {};
   for (const s of index.steps || []) tally[s.status] = (tally[s.status] || 0) + 1;
   const steps = Object.entries(tally).map(([k, n]) => `${k}=${n}`).join(' ') || 'none';
-  console.log(`KIT ENDED id=${id} exit=${index.exitCode} complete=${index.complete} steps: ${steps} index=${path.join(dir, 'index.json')}`);
-  for (const line of stdoutOf().trim().split('\n').slice(-60)) console.log(line);
+  console.log(`KIT ENDED id=${id} exit=${index.exitCode} complete=${index.complete} started=${index.startedAt} finished=${index.finishedAt} steps: ${steps} index=${path.join(dir, 'index.json')}`);
+  // WHY: the tail alone could drop an early failure, and steps that never ran print no line of their own.
+  const lines = stdoutOf().trim().split('\n');
+  const last = lines.length - AWAIT_TAIL_LINES;
+  for (const [i, line] of lines.entries()) if (i >= last || /^(FAIL|ERROR|SETUP FAILED)\b/.test(line)) console.log(line);
+  for (const s of index.steps || []) if (!s.completed && s.status !== 'ERROR') console.log(`${s.status} ${tagOf(s)} ${s.reason || ''}`.trim());
   return Number.isInteger(index.exitCode) ? index.exitCode : 1;
 }
 
@@ -534,6 +582,10 @@ function query(input) {
   const file = path.join(dir, 'index.json');
   let index = isFile(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
   const data = index?.missing.includes('summary.json') ? null : readSummary(path.join(dir, 'summary.json'));
+  // INVARIANT: never answer from two runs at once. A later run that is still going or died before its index has
+  // already replaced some of the step files and screenshots this index points at.
+  const later = index && [readJSONFile(path.join(dir, 'running.json')), data].find((x) => x && x.runId !== index.runId);
+  if (later) throw new Error(`${dir}: index.json is run ${index.runId}'s, but run ${later.runId} has written here since and left no index; run the kit again into a fresh --round`);
   if (!index) {
     if (!data) return { version: 1, complete: false, fatal: 'missing or invalid summary.json', missing: ['summary.json'], steps: [] };
     index = makeIndex(dir, data);

@@ -94,7 +94,7 @@ SCRIPTS = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 import gate  # noqa: E402
 import merge_back  # noqa: E402
-from _common import dirty_paths, file_digest, is_worktree_root  # noqa: E402
+from _common import dirty_paths, file_digest, is_worktree_root, verify_tree  # noqa: E402
 from gate import ToolError  # noqa: E402
 
 MERGE_BACK = SCRIPTS / "merge_back.py"
@@ -370,9 +370,6 @@ def _build_gate(raw, i, a):
     # INVARIANT: --overlay compiles replacement files, so its result says nothing about the files being merged.
     if getattr(ns, "overlay", None):
         raise ToolError(f"--gate {raw}: --overlay tests other files than the ones being merged")
-    # INVARIANT: coverage reads a go gate as running tests in every package it names; --any-pkg lets one run none.
-    if getattr(ns, "any_pkg", False):
-        raise ToolError(f"--gate {raw}: --any-pkg lets a named package run no test, so it is not that package's gate")
     gate._prepare(ns)
     hint = _pin_known_red(ns, argv, a)
     pkgs = []
@@ -396,26 +393,42 @@ def _load_reason(flag, inline, path):
     return reason
 
 
-def _patch_dir_hint(value):
+TREE_ARG_MEANS = {"tree": "the slice's own private worktree", "root": "the tree the slice is merged into"}
+
+
+def _patch_dir_hint(name, value):
     """What to pass instead, when the path is mkpatch.py's output directory rather than a checkout."""
     # WHY: half of a month's recv tool errors passed the directory of patches as --snapshot, most of them after
     # reading --help. The error is the one place every such caller reads, so it carries the exact way out.
     d = pathlib.Path(value)
     if not (d / "change.patch").is_file():
         return ""
-    built = next((c for c in (d / "wt-snap", d.parent / "wt-snap") if c.is_dir() and is_worktree_root(c)), None)
-    if built:
-        return f"\n  it holds mkpatch.py's patches, not a checkout; the tree built from them is {built}"
-    return (f"\n  it holds mkpatch.py's patches, not a checkout; build the base tree from them and pass that path:\n"
-            f"  python3 {SCRIPTS / 'mkworktree.py'} --path {d / 'wt-snap'} --patch {d / 'change.patch'} "
-            f"--baseline {d / 'baseline.sha256'}")
+    head = "\n  it holds mkpatch.py's patches, not a checkout"
+    if name != "snapshot":
+        return f"{head}; --{name} is {TREE_ARG_MEANS[name]}"
+    baseline, other = d / "baseline.sha256", ""
+    for c in (d / "wt-snap", d.parent / "wt-snap"):
+        if not (c.is_dir() and is_worktree_root(c)):
+            continue
+        # INVARIANT: a tree is only recommended once it matches this baseline: a wt-snap left by an earlier wave sits
+        # in the same place, and receiving against it would compare the slice with the wrong starting point.
+        if baseline.is_file() and not verify_tree(c, baseline):
+            return f"{head}; {c} matches its baseline.sha256, pass that"
+        other = f"\n  ({c} does not match its baseline.sha256, so it is not the tree built from them)"
+    new = d / "wt-snap"
+    n = 2
+    while new.exists():
+        new, n = d / f"wt-snap-{n}", n + 1
+    cmd = ["python3", SCRIPTS / "mkworktree.py", "--path", new, "--patch", d / "change.patch", "--baseline", baseline]
+    return (f"{head}; build the base tree from them and pass that path:\n  "
+            + " ".join(shlex.quote(str(x)) for x in cmd) + other)
 
 
 def _check_tree_args(a):
     for name in ("tree", "snapshot", "root"):
         value = getattr(a, name)
         if not is_worktree_root(value):
-            raise ToolError(f"--{name}: not the top level of a git checkout: {value}{_patch_dir_hint(value)}")
+            raise ToolError(f"--{name}: not the top level of a git checkout: {value}{_patch_dir_hint(name, value)}")
     if len({a.tree, a.snapshot, a.root}) != 3:
         raise ToolError("--tree, --snapshot and --root must be three different checkouts")
 

@@ -5,6 +5,7 @@ Usage: python3 -m unittest discover -s scripts/tests -p 'test_recv.py' -v
 """
 import contextlib
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -577,7 +578,7 @@ class GateArgumentTest(Base):
         for bad in (f"{LOGGER_GATE} --tree /x", f"{LOGGER_GATE} --out /x", f"{LOGGER_GATE} --expect red",
                     f"{LOGGER_GATE} --tree=/x", f"{LOGGER_GATE} --out=/x", f"{LOGGER_GATE} --tre /x",
                     f"{LOGGER_GATE} --ou /x", f"{LOGGER_GATE} --exp red", f"{LOGGER_GATE} --overlay {overlay}",
-                    f"{LOGGER_GATE} --run TestA --any-pkg", f"{LOGGER_GATE} --help", "clean-docker", "", "bogus", "go --pkg ./internal/nope",
+                    f"{LOGGER_GATE} --help", "clean-docker", "", "bogus", "go --pkg ./internal/nope",
                     "fe --project nope", f"{LOGGER_GATE} 'unbalanced"):
             with self.subTest(gate=bad):
                 self.assertToolError(self.recv(gates=(bad,)))
@@ -1152,28 +1153,59 @@ class ToolErrorTest(Base):
         (patches / "change.patch").write_text("", encoding="utf-8")
         return patches
 
-    def test_a_patch_directory_given_as_the_snapshot_names_the_tree_to_build(self):
-        self.change()
-        patches = self.patch_dir()
+    def hint_for(self, flag, patches):
         args = [str(x) for x in self.args()]
-        args[args.index("--snapshot") + 1] = str(patches)
+        args[args.index(flag) + 1] = str(patches)
         r = self.fresh(args)
         self.assertToolError(r)
         self.assertIn("holds mkpatch.py's patches, not a checkout", r.stdout)
-        self.assertIn(f"mkworktree.py --path {patches / 'wt-snap'} --patch {patches / 'change.patch'} "
-                      f"--baseline {patches / 'baseline.sha256'}", r.stdout)
+        return r.stdout
 
-    def test_a_patch_directory_given_as_the_snapshot_names_the_tree_already_built_beside_it(self):
+    def baseline_of(self, patches, tree):
+        f = tree / "docs/hinted.md"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("the frozen change\n", encoding="utf-8")
+        (patches / "baseline.sha256").write_text(
+            f"{hashlib.sha256(f.read_bytes()).hexdigest()}  docs/hinted.md\n", encoding="utf-8")
+        return f
+
+    def test_a_patch_directory_given_as_the_snapshot_names_the_tree_to_build(self):
+        self.change()
+        patches = self.patch_dir()
+        self.assertIn(f"mkworktree.py --path {patches / 'wt-snap'} --patch {patches / 'change.patch'} "
+                      f"--baseline {patches / 'baseline.sha256'}", self.hint_for("--snapshot", patches))
+
+    def test_the_build_command_survives_a_path_with_a_space(self):
+        self.change()
+        patches = self.patch_dir().rename(self.tmp / "impl" / "snap one")
+        line = next(x for x in self.hint_for("--snapshot", patches).splitlines() if "mkworktree.py" in x)
+        argv = shlex.split(line)
+        self.assertEqual(argv[argv.index("--patch") + 1], str(patches / "change.patch"))
+
+    def test_a_tree_beside_the_patches_is_recommended_only_while_it_matches_their_baseline(self):
         self.change()
         patches = self.patch_dir()
         built = patches.parent / "wt-snap"
         g(self.main, "worktree", "add", "-q", "--detach", str(built), "HEAD")
-        args = [str(x) for x in self.args()]
-        args[args.index("--snapshot") + 1] = str(patches)
-        r = self.fresh(args)
-        self.assertToolError(r)
-        self.assertIn(f"the tree built from them is {built}", r.stdout)
-        self.assertNotIn("mkworktree.py --path", r.stdout)
+        frozen = self.baseline_of(patches, built)
+        out = self.hint_for("--snapshot", patches)
+        self.assertIn(f"{built} matches its baseline.sha256, pass that", out)
+        self.assertNotIn("mkworktree.py", out)
+        # an earlier wave's tree sits in the same place
+        frozen.write_text("the wave before\n", encoding="utf-8")
+        out = self.hint_for("--snapshot", patches)
+        self.assertIn(f"{built} does not match its baseline.sha256", out)
+        self.assertNotIn("pass that\n", out.split("mkworktree.py")[1])
+        self.assertIn(f"mkworktree.py --path {patches / 'wt-snap'} ", out)
+
+    def test_a_patch_directory_given_as_another_tree_is_not_told_to_pass_the_base_tree(self):
+        self.change()
+        patches = self.patch_dir()
+        for flag, means in (("--tree", "the slice's own private worktree"), ("--root", "the tree the slice is merged into")):
+            with self.subTest(flag):
+                out = self.hint_for(flag, patches)
+                self.assertIn(f"{flag} is {means}", out)
+                self.assertNotIn("mkworktree.py", out)
 
     def test_a_plain_directory_given_as_the_snapshot_gets_no_patch_hint(self):
         self.change()

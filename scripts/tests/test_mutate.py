@@ -1385,25 +1385,38 @@ class NarrowTest(MutateHarness):
         self.assertEqual(self.narrow_line(r.stdout),
                          self.expect_line("; decided by test: N-a", tried=1, fell_back=1, fb_survived=1))
 
-    def test_a_go_subset_need_only_match_in_one_of_the_packages_the_test_line_names(self):
-        def on_mutant(fixture):
-            return [{"path": str(self.go_file), "contains": "MUTANT", "use": go_replay(fixture)}]
-        (self.wt / "backend-golang/internal/tag").mkdir(parents=True, exist_ok=True)
-        # the subset unmutated: TestZZOk runs in logger, internal/tag runs nothing
-        self.fake(go={"argv": [{"has": ["-run"], "use": {"when": on_mutant("go_red"), **go_replay("go_multi_partial")}}],
-                      "when": on_mutant("go_red"), **go_replay("go_two_pkgs_green")})
-        two = "go --pkg ./internal/logger --pkg ./internal/tag"
+    def two_packages(self, tag_test):
+        tag = self.wt / "backend-golang/internal/tag"
+        tag.mkdir(parents=True, exist_ok=True)
+        (tag / "tag_test.go").write_text(f"//go:build integration\n\npackage tag\n\n{tag_test}", encoding="utf-8")
+        (self.wt / "backend-golang/internal/logger/zz_test.go").write_text(
+            "package logger\n\nfunc TestZZOk(t *testing.T) {}\n", encoding="utf-8")
+        return "go --pkg ./internal/logger --pkg ./internal/tag"
+
+    def test_a_go_subset_that_matches_in_only_some_of_the_named_packages_is_refused_before_anything_runs(self):
+        self.fake_go(subset_mutant="go_red", whole_mutant="go_red")
+        two = self.two_packages("func TestTagOnly(t *testing.T) {}\n")
         r = self.mutate(self.manifest(self.narrow_block(test=two, narrow="--run ^TestZZOk")))
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("KILLED=1 SURVIVED=0 INVALID=0", r.stdout.splitlines()[0])
-        self.assertEqual(self.narrow_line(r.stdout), self.expect_line(tried=1, killed=1, checked=1))
-        row = self.summary_row()
-        self.assertEqual((row["narrow_result"], row["fell_back"], row["narrow"]), ("KILLED", False, "--run '^TestZZOk'"))
-        subset, whole = self.go_tests()
-        self.assertEqual((len(subset), len(whole)), (2, 2))
-        for argv in subset:
-            self.assertEqual(argv[-2:], ["./internal/logger", "./internal/tag"])
-            self.assertNotIn("--any-pkg", argv)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("N-a narrow: ^TestZZOk matches no test in ./internal/tag", r.stdout)
+        self.assertNotIn("./internal/logger,", r.stdout)
+        self.assertIn("only the --pkg that hold those tests", r.stdout)
+        self.assertEqual(self.calls(), [])
+        self.assertNotIn("MUTANT", self.go_file.read_text(encoding="utf-8"))
+
+    def test_a_go_subset_with_a_test_in_every_named_package_runs(self):
+        self.fake_go(subset_mutant="go_red", whole_mutant="go_red")
+        two = self.two_packages("func TestZZOkInTag(t *testing.T) {}\n")  # behind a build tag, which still counts
+        self.mutate(self.manifest(self.narrow_block(test=two, narrow="--run ^TestZZOk/sub")))
+        self.assertTrue(self.go_tests()[0])
+
+    def test_a_kill_beside_a_misspelt_run_is_no_kill_when_no_baseline_checked_the_name(self):
+        self.fake(go=go_replay("go_red"))
+        block = self.go_block(test=f"{GO_TEST} --run ^TestZZFail$ --run ^TestTypo$")
+        r = self.mutate(self.manifest(block), "--no-baseline")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("KILLED=0 SURVIVED=0 INVALID=1", r.stdout.splitlines()[0])
+        self.assertIn("--run ^TestTypo$ matched no test", self.summary_row()["reason"])
 
     def test_a_test_line_that_filters_by_itself_still_needs_a_test_in_every_package(self):
         (self.wt / "backend-golang/internal/tag").mkdir(parents=True, exist_ok=True)
