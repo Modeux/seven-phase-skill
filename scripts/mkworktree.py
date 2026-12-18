@@ -51,6 +51,7 @@ def main():
         (path / d).mkdir(parents=True, exist_ok=True)
     bad = verify_tree(path, baseline)
     print(f"worktree {path} at {ref[:10]}; baseline mismatches: {len(bad)}")
+    print(f"tree root, the path to pass as --tree or --snapshot: {path.resolve()}")
     for b in bad[:20]:
         print("  ", b)
     sys.exit(1 if bad else 0)

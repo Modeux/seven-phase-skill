@@ -43,9 +43,14 @@ one that breaks the run otherwise (no build, no load, a hang, an unlisted unhand
 journal) is INVALID with no second run, and so is one interrupted before `test:` decided. The subset may still run
 differently from `test:` (go --all does not shard it, fe uses another worker count), which the checked rerun covers.
 Whenever a mutation has narrow: or a filterless `test:` without one, the second stdout line is
-`NARROW tried=N killed=N fell_back=N disagreed=N invalid=N checked=N skipped=N unnarrowed=N` (tried = killed +
-fell_back + disagreed + invalid; skipped and unnarrowed ran `test:` alone; a --only run prints `NARROW (--only)`),
-then names the mutations `test:` decided after the subset or disagreed with.
+`NARROW tried=N killed=N fell_back=N disagreed=N invalid=N checked=N skipped=N unnarrowed=N fb_survived=N
+fb_missed=N fb_unusable=N` (tried = killed + fell_back + disagreed + invalid; skipped and unnarrowed ran `test:`
+alone; a --only run prints `NARROW (--only)`), then names the mutations `test:` decided after the subset or disagreed
+with. fell_back = fb_survived + fb_missed + fb_unusable. fb_survived: `test:` let the mutant through as well, so only
+the whole run could say so; that is a finding, not a cost of the subset. fb_missed: `test:` killed what the subset let
+through, so the subset left out the test that catches it. fb_unusable: the subset never judged the mutant (not green
+unmutated, no test, no slot, refused), or `test:` did not decide; read that mutation's `narrow result:` line.
+A go subset runs with gate.py's --any-pkg: when `test:` names several packages, a --run need only match in one.
 
 Go files under a go test use -overlay: the tree is never written, so this works on any tree and alongside other
 overlay runs. Everything else is written into the tree, run, and restored, which is refused on the main checkout
@@ -861,6 +866,12 @@ class Runner:
         ran is False when a stop came first or the command was not green unmutated: the mutant was never applied."""
         if self.stop or self.fatal:
             return Attempt("INVALID", [], f"not run: {self.stop or 'earlier restore failed'}", None, False, False)
+        # WHY: a subset names tests while `test:` may name several packages, and a name lives in only some of them.
+        # Without --any-pkg gate.py calls each other package NO-TESTS, the subset is never green unmutated, and every
+        # such mutant goes to `test:` (41 of 103 review-stage fall-backs on record were this). A kill still needs a
+        # real red, and every --run must still match somewhere.
+        if m.narrow is not None and test is m.narrow and test[0] == "go":
+            test = list(test) + ["--any-pkg"]
         if not self.args.no_baseline:
             ok, why = self.baseline(test)
             if not ok:
@@ -1024,9 +1035,14 @@ def _narrow_lines(rows, only=False):
     unnarrowed = [r for r in rows if r.get("unnarrowed")]
     # INVARIANT: tried = killed + fell_back + disagreed + invalid; the acceptance row of ACCEPTANCE.md greps
     # `NARROW tried=`, so a --only rerun says so before it and stays out of that count.
+    # WHY the split: fell_back alone reads as a subset badly chosen, yet a mutant `test:` lets through as well needs
+    # the whole run to say so. Only the other two are the subset's doing, and each asks for a different repair.
+    survived = [r for r in fell if r.get("narrow_result") == "SURVIVED" and r["result"] == "SURVIVED"]
+    missed = [r for r in fell if r.get("narrow_result") == "SURVIVED" and r["result"] == "KILLED"]
     line = (f"NARROW{' (--only)' if only else ''} tried={len(tried)} killed={len(kept['KILLED'])} "
             f"fell_back={len(fell)} disagreed={len(kept['SURVIVED'])} invalid={len(kept['INVALID'])} "
-            f"checked={len(checked)} skipped={len(skipped)} unnarrowed={len(unnarrowed)}")
+            f"checked={len(checked)} skipped={len(skipped)} unnarrowed={len(unnarrowed)} "
+            f"fb_survived={len(survived)} fb_missed={len(missed)} fb_unusable={len(fell) - len(survived) - len(missed)}")
     if fell:
         line += f"; decided by test: {_names(fell)}"
     if kept["SURVIVED"]:

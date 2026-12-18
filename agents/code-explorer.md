@@ -1,6 +1,6 @@
 ---
 name: code-explorer
-description: Deeply analyzes existing codebase features by tracing execution paths, mapping architecture layers, and documenting dependencies to inform new development.
+description: Deeply analyzes existing codebase features by tracing execution paths, mapping architecture layers, and documenting dependencies to inform new development. It has no Bash. In a repo that has `graphify-out/`, run graphify yourself first and put a 「圖給的起點」 section in the dispatch prompt (the `Start:` files and caller list, or 「圖給的起點：不適用——<理由>」); a hook rejects the whole prompt without it.
 tools: Read, Grep, Glob
 model: claude-opus-5-5
 effort: high

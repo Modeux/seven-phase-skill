@@ -1,0 +1,16 @@
+{"Time":"2026-12-18T20:00:00+08:00","Action":"start","Package":"deepweave/backend-golang/internal/logger"}
+{"Time":"2026-12-18T20:00:00+08:00","Action":"run","Package":"deepweave/backend-golang/internal/logger","Test":"TestZZOk"}
+{"Time":"2026-12-18T20:00:00+08:00","Action":"output","Package":"deepweave/backend-golang/internal/logger","Test":"TestZZOk","Output":"=== RUN   TestZZOk\n"}
+{"Time":"2026-12-18T20:00:00+08:00","Action":"output","Package":"deepweave/backend-golang/internal/logger","Test":"TestZZOk","Output":"--- PASS: TestZZOk (0.00s)\n"}
+{"Time":"2026-12-18T20:00:00+08:00","Action":"pass","Package":"deepweave/backend-golang/internal/logger","Test":"TestZZOk","Elapsed":0}
+{"Time":"2026-12-18T20:00:00+08:00","Action":"output","Package":"deepweave/backend-golang/internal/logger","Output":"PASS\n"}
+{"Time":"2026-12-18T20:00:00+08:00","Action":"output","Package":"deepweave/backend-golang/internal/logger","Output":"ok  \tdeepweave/backend-golang/internal/logger\t0.300s\n"}
+{"Time":"2026-12-18T20:00:00+08:00","Action":"pass","Package":"deepweave/backend-golang/internal/logger","Elapsed":0.3}
+{"Time":"2026-12-18T20:00:00+08:00","Action":"start","Package":"deepweave/backend-golang/internal/tag"}
+{"Time":"2026-12-18T20:00:00+08:00","Action":"run","Package":"deepweave/backend-golang/internal/tag","Test":"TestTagOk"}
+{"Time":"2026-12-18T20:00:00+08:00","Action":"output","Package":"deepweave/backend-golang/internal/tag","Test":"TestTagOk","Output":"=== RUN   TestTagOk\n"}
+{"Time":"2026-12-18T20:00:00+08:00","Action":"output","Package":"deepweave/backend-golang/internal/tag","Test":"TestTagOk","Output":"--- PASS: TestTagOk (0.00s)\n"}
+{"Time":"2026-12-18T20:00:00+08:00","Action":"pass","Package":"deepweave/backend-golang/internal/tag","Test":"TestTagOk","Elapsed":0}
+{"Time":"2026-12-18T20:00:00+08:00","Action":"output","Package":"deepweave/backend-golang/internal/tag","Output":"PASS\n"}
+{"Time":"2026-12-18T20:00:00+08:00","Action":"output","Package":"deepweave/backend-golang/internal/tag","Output":"ok  \tdeepweave/backend-golang/internal/tag\t0.300s\n"}
+{"Time":"2026-12-18T20:00:00+08:00","Action":"pass","Package":"deepweave/backend-golang/internal/tag","Elapsed":0.3}

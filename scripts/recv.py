@@ -17,6 +17,11 @@ and the merge_back dry run. No gate runs, nothing is copied, PROGRESS is not wri
 WHY: 12-02 retro — a dry run that ran the gates and an --apply that ran them again doubled every receipt's gate time;
 the gates' verdict and the merge must come from the same run anyway (drift check), so the dry run cannot reuse it.
 
+--tree, --snapshot, --root: three different git checkouts, each named by its top level. --tree is the slice's private
+        worktree and --root the main checkout it is merged into. --snapshot is the frozen base worktree the slice
+        started from: the tree mkworktree.py built from mkpatch.py's patch (e.g. tmp/<slug>/impl/wt-snap). The
+        directory that holds change.patch and baseline.sha256 is not a checkout; build the tree before the first
+        slice is dispatched and pass its path here.
 --gate: gate.py arguments without --tree/--out/--expect (recv owns them) and without --overlay (the gate must test
         the files being merged). `ai` without --repo uses --root. Quote it as one argument.
         A .go change also runs `go --vet --pkg ./...`, `go --vet --tags integration --pkg ./...` and, for a changed
@@ -365,6 +370,9 @@ def _build_gate(raw, i, a):
     # INVARIANT: --overlay compiles replacement files, so its result says nothing about the files being merged.
     if getattr(ns, "overlay", None):
         raise ToolError(f"--gate {raw}: --overlay tests other files than the ones being merged")
+    # INVARIANT: coverage reads a go gate as running tests in every package it names; --any-pkg lets one run none.
+    if getattr(ns, "any_pkg", False):
+        raise ToolError(f"--gate {raw}: --any-pkg lets a named package run no test, so it is not that package's gate")
     gate._prepare(ns)
     hint = _pin_known_red(ns, argv, a)
     pkgs = []
@@ -388,11 +396,26 @@ def _load_reason(flag, inline, path):
     return reason
 
 
+def _patch_dir_hint(value):
+    """What to pass instead, when the path is mkpatch.py's output directory rather than a checkout."""
+    # WHY: half of a month's recv tool errors passed the directory of patches as --snapshot, most of them after
+    # reading --help. The error is the one place every such caller reads, so it carries the exact way out.
+    d = pathlib.Path(value)
+    if not (d / "change.patch").is_file():
+        return ""
+    built = next((c for c in (d / "wt-snap", d.parent / "wt-snap") if c.is_dir() and is_worktree_root(c)), None)
+    if built:
+        return f"\n  it holds mkpatch.py's patches, not a checkout; the tree built from them is {built}"
+    return (f"\n  it holds mkpatch.py's patches, not a checkout; build the base tree from them and pass that path:\n"
+            f"  python3 {SCRIPTS / 'mkworktree.py'} --path {d / 'wt-snap'} --patch {d / 'change.patch'} "
+            f"--baseline {d / 'baseline.sha256'}")
+
+
 def _check_tree_args(a):
     for name in ("tree", "snapshot", "root"):
         value = getattr(a, name)
         if not is_worktree_root(value):
-            raise ToolError(f"--{name}: not the top level of a git checkout: {value}")
+            raise ToolError(f"--{name}: not the top level of a git checkout: {value}{_patch_dir_hint(value)}")
     if len({a.tree, a.snapshot, a.root}) != 3:
         raise ToolError("--tree, --snapshot and --root must be three different checkouts")
 

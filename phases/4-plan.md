@@ -1,6 +1,6 @@
 # 第 4 階段：Plan
 
-目標：依 SPEC 寫 `PLAN.md`。**PLAN 未經 owner 核准前禁止寫任何實作碼。** 有 planner 類 agent 可委其起草（planner 沒有 Write：要它把全文分段回傳或改用有 Write 的 agent 落檔），主 session 審視整合後定稿。
+目標：依 SPEC 寫 `PLAN.md`。**PLAN 未經 owner 核准前禁止寫任何實作碼。** 有 planner 類 agent 可委其起草（planner 沒有 Write：要它把全文分段回傳或改用有 Write 的 agent 落檔），主 session 審視整合後定稿。這個階段要派 code-explorer 補查時，先把這一波要問的行為一次用 graphify 查完，再寫各顆的 prompt、每份都帶「圖給的起點」節（`phases/1-research.md`「圖 → 任務書」）；沒帶會被 hook 整份退回。
 
 **PLAN.md 是給人讀的，機器面放 `plan-appendix/`**：矩陣的符號／行號／呼叫者（`matrix.md`）、測試整表與反例（`tests.md`，或沿用每片一檔）。腳本都讀 appendix（`reviewcov --plan-tests`、`mkbrief`、`planview`），審查材料包要連 appendix 一起給。PLAN.md 的儲存格 ≤60 字，長理由寫表格下方 `**D3 為什麼**：` 小節；checkpoint 前 `scripts/planview.py --check <slug>` 要 exit 0（圖閘＋「超過 300 字的行 ≤5」）。為什麼：三份 PLAN 量下來，超過 300 字的行有四到五成是機器產的規則對照（一節 27–43KB、單行 4,903 字），其次是把理由塞進儲存格的 §0 定案（最多 26KB）；owner 11-07：「主要是想讓 PLAN 跟 SPEC 更好讀」。
 

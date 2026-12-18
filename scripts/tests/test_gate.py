@@ -19,6 +19,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from _gate_fakes import (FIXTURES, GATE, PS_INIT, PS_OWNER_ALIVE, Harness, count_go_events, fixture_rc,  # noqa: E402
                          go_replay, go_row, tc_row, text_replay)
 
+import gate  # noqa: E402  (_gate_fakes puts scripts/ on the path)
+
 LOGGER = "./internal/logger"
 FE_SPEC = "projects/frontend/src/app/site-content.spec.ts"
 
@@ -147,6 +149,30 @@ class GoVerdictTest(Harness):
         self.assertEqual(r.returncode, 3, r.stdout)
         self.assertIn(" NO-TESTS ", r.first)
         self.assertIn("internal/tag", r.stdout)
+
+    def test_any_pkg_lets_a_filter_match_in_only_some_of_the_named_packages(self):
+        r = self.go("go_multi_partial", "--pkg", LOGGER, "--pkg", "./internal/tag", "--run", "TestZZOk", "--any-pkg")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn(" GREEN ", r.first)
+        self.assertEqual(sorted(self.summary_of(r)["packages"].values()), [0, 1])
+
+    def test_any_pkg_still_refuses_a_run_name_that_matched_nowhere(self):
+        r = self.go("go_multi_partial", "--pkg", LOGGER, "--pkg", "./internal/tag", "--run", "TestZZOk", "--run", "TestTypo",
+                    "--any-pkg")
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertEqual(self.summary_of(r)["run_unmatched"], ["TestTypo"])
+
+    def test_any_pkg_still_refuses_a_run_in_which_no_test_ran(self):
+        r = self.go("go_no_tests", "--pkg", LOGGER, "--pkg", "./internal/tag", "--run", "TestZZOk", "--any-pkg")
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn(" NO-TESTS ", r.first)
+
+    def test_any_pkg_without_run_is_a_tool_error(self):
+        for extra in ([], ["--vet"]):
+            with self.subTest(extra):
+                r = self.go("go_multi_partial", "--pkg", LOGGER, "--any-pkg", *extra)
+                self.assertEqual(r.returncode, 2, r.stdout)
+                self.assertIn("--any-pkg", r.stdout)
 
     def test_wildcard_package_with_zero_tests_is_allowed(self):
         r = self.go("go_multi_partial", "--pkg", "./internal/...", "--run", "TestZZOk")
@@ -1709,9 +1735,32 @@ class ParentOwnFailureTest(Harness):
 
 
 class RunPipeTest(Harness):
+    def test_a_plain_alternation_is_read_as_one_run_per_name(self):
+        for pattern, names in (("TestA|TestB", ["TestA", "TestB"]), ("^TestA$|^TestB$", ["^TestA$", "^TestB$"]),
+                               ("TestA.*|TestB_Sub", ["TestA.*", "TestB_Sub"])):
+            with self.subTest(pattern):
+                self.assertEqual(gate.parse_args(["go", "--tree", "/t", "--run", pattern, "--run", "TestC"]).run,
+                                 names + ["TestC"])
+
+    def test_go_still_gets_the_alternation_and_each_name_is_checked_on_its_own(self):
+        self.fake(go=go_replay("go_multi_partial"))
+        out = self.fresh_out()
+        r = self.gate("go", "--tree", self.tree, "--pkg", LOGGER, "--out", out, "--run", "TestZZOk|TestTypo")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        a = self.calls("go")[-1]["argv"]
+        self.assertEqual(a[a.index("-run") + 1], "TestZZOk|TestTypo")
+        self.assertEqual(json.loads(pathlib.Path(str(out) + ".summary.json").read_text(encoding="utf-8"))["run_unmatched"],
+                         ["TestTypo"])
+
+    def test_a_pipe_that_may_not_separate_whole_names_is_left_alone(self):
+        for pattern in ("TestX/(a|b)", "TestX/a|TestY", "Test(A|B)", "Test[|]A", r"TestA\|B", "TestA||TestB", "|TestA", "TestA| "):
+            with self.subTest(pattern):
+                self.assertEqual(gate.parse_args(["go", "--tree", "/t", "--run", pattern]).run, [pattern])
+
     def test_pipe_in_run_is_a_tool_error_naming_the_repeatable_flag(self):
         self.fake(go=go_replay("go_green"))
-        for args in (["--run", "TestA|TestB"], ["--run=TestA|TestB"], ["--run", "TestOK", "--run", "TestX/(a|b)"]):
+        for args in (["--run", "TestX/a|TestY"], ["--run=Test(A|B)"], ["--run", "TestOK", "--run", "TestX/(a|b)"],
+                     ["--run", "TestA||TestB"]):
             with self.subTest(args):
                 out = self.fresh_out()
                 r = self.gate("go", "--tree", self.tree, "--pkg", LOGGER, "--out", out, *args)

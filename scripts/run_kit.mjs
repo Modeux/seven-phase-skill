@@ -9,9 +9,18 @@
 //                    [--repo <repo root>] [--evidence <dir>]
 //
 // plan.json: [{"step": "step-03-depart-threshold.js", "cfg": {"motion": "reduce"}}, ...] — the same step may repeat.
-// Output: <evidence>/<round>/run/{summary.json,<n>-<step>.json,console.log[,trace.zip]}; stdout one line per step,
-// ending with a `rerun: --steps a,b` line when any failed.
+// Output: <evidence>/<round>/run/{summary.json,<n>-<step>.json,console.log[,trace.zip]}; stdout starts with
+// `KIT START run=<run dir> id=<run id>`, then one line per step, ending with a `rerun: --steps a,b` line when any failed.
 // Exit: 0 every step ok; 1 a step failed, threw, or returned ok:false; 2 setup failed (browser, login, fingerprint, files).
+//
+//   node run_kit.mjs --await <file that run's stdout goes to> [--await-max 165]
+//
+// Waits, in one blocking call, for a run started in the background, then prints `KIT ENDED id=… exit=N steps: …`,
+// what that run printed, and exits with its code. The file is the one the background launch named (`Output is being
+// written to: …`) or your own `> file` redirect. Past --await-max seconds it prints `KIT AWAIT-RUNNING` and exits
+// 124: call it again. `KIT AWAIT-ENDED` (exit 2): the run died without a result. `KIT AWAIT-NO-RUN` (exit 2): the
+// file never showed a `KIT START` line. A --steps rerun into the same round is told apart by its run id, so the
+// answer is never an earlier run's.
 import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -24,6 +33,13 @@ function arg(name, def) {
   const v = process.argv[i + 1];
   return v === undefined || v.startsWith('--') ? true : v;
 }
+
+// WHY 165: a subagent's foreground command is moved to the background at 180 s, which would leave the wait running
+// unseen and the caller guessing again.
+const AWAIT_DEFAULT_MAX_S = 165;
+// WHY 60: the first stdout line comes after Node has loaded Playwright, seconds on a loaded machine.
+const AWAIT_START_GRACE_S = 60;
+if (arg('await')) process.exit(await awaitRun(String(arg('await')), Number(arg('await-max', AWAIT_DEFAULT_MAX_S))));
 
 if (arg('query')) {
   // WHY: a large query piped to a file must drain stdout before Node exits.
@@ -47,7 +63,14 @@ const roundDir = path.join(evidence, round);
 const runDir = path.join(roundDir, 'run');
 fs.mkdirSync(runDir, { recursive: true });
 
-const summary = { round, kit, engine: arg('engine'), device: arg('device') || null, startedAt: new Date().toISOString(), steps: [] };
+// INVARIANT: running.json is in place before `KIT START` is printed, and index.json is written before running.json
+// goes. A waiter that has read the line therefore finds a live marker or this run's index, never a gap between.
+const runId = `${Date.now().toString(36)}-${process.pid}`;
+const runningFile = path.join(runDir, 'running.json');
+fs.writeFileSync(`${runningFile}.${process.pid}`, JSON.stringify({ runId, pid: process.pid, startedAt: new Date().toISOString() }));
+fs.renameSync(`${runningFile}.${process.pid}`, runningFile);
+console.log(`KIT START run=${runDir} id=${runId}`);
+const summary = { round, kit, runId, engine: arg('engine'), device: arg('device') || null, startedAt: new Date().toISOString(), steps: [] };
 const started = performance.now();
 let plan = [];
 let active, fatal, signal, setupTimer, consoleLog, savedJSON;
@@ -96,6 +119,62 @@ function saveIndex(exitCode) {
     // INVARIANT: an index failure must not turn a failed kit green or change its exit code.
     console.error(`index.json: ${e.message}`);
   }
+  try {
+    // WHY only our own: a later run into the same round has put its marker here.
+    if (readJSONFile(runningFile)?.runId === runId) fs.unlinkSync(runningFile);
+  } catch { /* the marker is a hint for --await; a dead pid says the same */ }
+}
+
+function readJSONFile(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+}
+
+function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+async function awaitRun(file, maxS) {
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const max = Number.isFinite(maxS) && maxS > 0 ? maxS : AWAIT_DEFAULT_MAX_S;
+  const deadline = Date.now() + max * 1000;
+  const graceEnd = Date.now() + Math.min(AWAIT_START_GRACE_S, max) * 1000;
+  const stdoutOf = () => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; } };
+  let start;
+  for (;;) {
+    const text = stdoutOf();
+    // WHY the stdout file, not the round directory: --steps reruns reuse a round, so the directory alone cannot
+    // tell this run's index.json from the one before it. Only an index carrying this line's id is reported.
+    start = /^KIT START run=(.+) id=(\S+)$/m.exec(text);
+    if (start) break;
+    if (Date.now() >= graceEnd) {
+      console.log(`KIT AWAIT-NO-RUN ${file}: no "KIT START" line; pass the file that run's stdout goes to`);
+      for (const line of text.trim().split('\n').slice(-5)) if (line) console.log(line);
+      return 2;
+    }
+    await sleep(250);
+  }
+  const [, dir, id] = start;
+  for (;;) {
+    const marker = readJSONFile(path.join(dir, 'running.json'));
+    if (!(marker?.runId === id && pidAlive(marker.pid))) break;
+    if (Date.now() >= deadline) {
+      console.log(`KIT AWAIT-RUNNING id=${id} run=${dir}: still running after ${max}s, call --await again`);
+      return 124;
+    }
+    await sleep(250);
+  }
+  const index = readJSONFile(path.join(dir, 'index.json'));
+  if (index?.runId !== id) {
+    const now = index?.runId ? `index.json there belongs to run ${index.runId}` : 'no index.json there';
+    console.log(`KIT AWAIT-ENDED id=${id} run=${dir}: the run ended without leaving its result (${now}); not a result`);
+    return 2;
+  }
+  const tally = {};
+  for (const s of index.steps || []) tally[s.status] = (tally[s.status] || 0) + 1;
+  const steps = Object.entries(tally).map(([k, n]) => `${k}=${n}`).join(' ') || 'none';
+  console.log(`KIT ENDED id=${id} exit=${index.exitCode} complete=${index.complete} steps: ${steps} index=${path.join(dir, 'index.json')}`);
+  for (const line of stdoutOf().trim().split('\n').slice(-60)) console.log(line);
+  return Number.isInteger(index.exitCode) ? index.exitCode : 1;
 }
 
 function totalTiming(data) {
@@ -398,7 +477,7 @@ function compare(before, steps) {
 function makeIndex(dir, data, { written = true, prior, logErrors, signal, fatal, exitCode } = {}) {
   const { round, engine, device, startedAt, finishedAt, setupError, fingerprint, timing, setupTiming } = data;
   const missing = [];
-  const index = { version: 1, round, engine, device, startedAt, finishedAt: finishedAt || null, exitCode,
+  const index = { version: 1, round, runId: data.runId, engine, device, startedAt, finishedAt: finishedAt || null, exitCode,
     complete: !!finishedAt && written && !signal && !setupError && !fatal && data.steps.length > 0,
     signal, fatal, setupError, fingerprint, timing, setupTiming, summary: 'summary.json', missing };
   if (!written) missing.push(index.summary);

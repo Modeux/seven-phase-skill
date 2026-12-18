@@ -8,12 +8,14 @@ import http.server
 import json
 import os
 import pathlib
+import re
 import shutil
 import signal
 import struct
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent
@@ -336,6 +338,93 @@ class IndexContract(unittest.TestCase):
         self.assertIn("01-step-a.json", idx["steps"][0]["missing"])
         (self.run_dir / idx["setupShot"]).unlink()
         self.assertIn("setup-FAIL.png", self.query()["missing"])
+
+
+class AwaitContract(IndexContract):
+    """--await answers for the run whose stdout file it is given, and only for that run."""
+
+    def start(self, name, wait_ms=0, ok=True):
+        # as a subagent launches a kit: in the background, its stdout in a file
+        (self.kit / "step-a.js").write_text(
+            "async () => { await new Promise(r => setTimeout(r, %d)); return {ok:%s}; }" % (wait_ms, str(ok).lower()))
+        out = self.root / name
+        fh = out.open("w")
+        self.addCleanup(fh.close)
+        proc = subprocess.Popen(self.command, cwd=self.root, stdout=fh, stderr=subprocess.STDOUT)
+
+        def stop():
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=10)
+        self.addCleanup(stop)
+        return proc, out
+
+    def await_run(self, out, max_s=60):
+        return subprocess.run(["node", str(RUN_KIT), "--await", str(out), "--await-max", str(max_s)],
+                              text=True, capture_output=True, timeout=90)
+
+    def started_id(self, out):
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            m = re.search(r"^KIT START run=.+ id=(\S+)$", out.read_text(), re.M)
+            if m:
+                return m.group(1)
+            time.sleep(0.05)
+        self.fail("no KIT START line: " + out.read_text())
+
+    def test_await_blocks_until_that_run_ends_and_exits_with_its_code(self):
+        self.fake_browser()
+        proc, out = self.start("bg.out", wait_ms=1200, ok=False)
+        p = self.await_run(out)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(proc.wait(timeout=10), 1)
+        self.assertRegex(p.stdout.splitlines()[0], r"^KIT ENDED id=\S+ exit=1 complete=\S+ steps: FAIL=1 index=.+/r1/run/index\.json$")
+        self.assertIn("rerun: --steps step-a.js", p.stdout)
+        self.assertFalse((self.run_dir / "running.json").exists())
+        self.assertEqual(json.loads(self.index.read_text())["runId"], self.started_id(out))
+
+    def test_await_past_its_max_says_still_running_and_answers_on_the_next_call(self):
+        self.fake_browser()
+        proc, out = self.start("bg.out", wait_ms=3000)
+        self.started_id(out)
+        p = self.await_run(out, max_s=1)
+        self.assertEqual(p.returncode, 124, p.stdout + p.stderr)
+        self.assertTrue(p.stdout.startswith("KIT AWAIT-RUNNING id="), p.stdout)
+        p = self.await_run(out)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(" steps: PASS=1 ", p.stdout.splitlines()[0])
+
+    def test_await_is_never_answered_with_an_earlier_run_of_the_same_round(self):
+        self.fake_browser()
+        _, out_a = self.start("a.out")
+        self.assertEqual(self.await_run(out_a).returncode, 0)
+        id_a = self.started_id(out_a)
+        _, out_b = self.start("b.out", wait_ms=1500, ok=False)
+        # asked at once: the index.json on disk is still run A's, and run B may not have printed a line yet
+        p = self.await_run(out_b)
+        id_b = self.started_id(out_b)
+        self.assertNotEqual(id_a, id_b)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertTrue(p.stdout.startswith(f"KIT ENDED id={id_b} exit=1 "), p.stdout)
+        stale = self.await_run(out_a)
+        self.assertEqual(stale.returncode, 2, stale.stdout + stale.stderr)
+        self.assertTrue(stale.stdout.startswith(f"KIT AWAIT-ENDED id={id_a} "), stale.stdout)
+        self.assertIn(f"belongs to run {id_b}", stale.stdout)
+
+    def test_a_killed_run_and_a_file_that_is_no_run_are_not_results(self):
+        self.fake_browser()
+        proc, out = self.start("bg.out", wait_ms=20000)
+        run_id = self.started_id(out)
+        proc.kill()
+        proc.wait(timeout=10)
+        p = self.await_run(out)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertTrue(p.stdout.startswith(f"KIT AWAIT-ENDED id={run_id} "), p.stdout)
+        other = self.root / "not-a-run.txt"
+        other.write_text("PASS  01-step-a 0.1s\n")
+        p = self.await_run(other, max_s=1)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertTrue(p.stdout.startswith("KIT AWAIT-NO-RUN "), p.stdout)
 
 
 class StepContract(KitCase):

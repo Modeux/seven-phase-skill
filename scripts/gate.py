@@ -2,7 +2,7 @@
 """Run a test gate (Go, Angular, ai-service) and report one verdict nothing can misread as green.
 
 Usage:
-  python3 gate.py go --tree T [--pkg P ...] [--run NAME ...] [--integ] [--race] [--all] [--timeout D]
+  python3 gate.py go --tree T [--pkg P ...] [--run NAME ...] [--any-pkg] [--integ] [--race] [--all] [--timeout D]
                      [--overlay F] [--tags-off] [--build|--vet [--tags T]] [--max-wait S] [--no-shard]
   python3 gate.py fe --tree T --project frontend|admin [--include PATH ...] [--timeout D] [--max-wait S]
   python3 gate.py fe-build --tree T --project frontend|admin [--timeout D] [--max-wait S]
@@ -16,7 +16,11 @@ Usage:
 Shared: --out FILE (default <T>/tmp/gate/<mode>-<time>.out), --expect red|green, --known-red FILE, --no-known-red,
         --label TEXT
 
-go: runs in <T>/backend-golang without GOROOT. --run repeats; `|` inside one --run is a tool error. --integ adds
+go: runs in <T>/backend-golang without GOROOT. --run repeats, one name each: --run '^TestA$' --run '^TestB$'.
+    A plain `A|B` in one --run (no group, class, backslash or `/`) is read as --run A --run B, each name checked
+    on its own; any other `|` is a tool error. --any-pkg, with --run: a --pkg in which no --run matched is not
+    NO-TESTS, though every --run must still match in some package (a filter over several packages; recv.py
+    refuses it, since a package that ran nothing is not covered). --integ adds
     -tags integration and a dockerslot (-timeout 1500s); --all implies it, takes every slot (--max-wait 1800,
     -timeout 2400s, ./...). --tags T passes -tags T to --build or --vet only, to compile files behind other tags.
     --pkg accepts ./internal/x, internal/x, backend-golang/internal/x or an absolute path.
@@ -86,7 +90,8 @@ golangci prints it, no line number; an issue is listed when path and linter are 
 Verdicts: GREEN | RED | RED-KNOWN | BUILD-FAIL | NO-TESTS | INCOMPLETE | SLOT-TIMEOUT.
 RED means an assertion failed: compile errors are BUILD-FAIL; panics, timeouts, kills, tests that started
 without ending and unhandled errors off the list are INCOMPLETE. A --run name that matched nothing or only skipped
-tests, or an explicit --pkg with zero tests, is NO-TESTS even when something else passed or every red is on the list.
+tests, or an explicit --pkg with zero tests (unless --any-pkg), is NO-TESTS even when something else passed or every
+red is on the list.
 
 Exit: 0 matches the expectation (default green; RED-KNOWN counts as green, --expect red needs a new RED);
       1 does not match; 2 tool error; 3 NO-TESTS; 4 INCOMPLETE; 75 gave up waiting for a slot (docker or fe).
@@ -147,6 +152,13 @@ MSG_LINE_WIDTH = 160
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 DURATION_RE = re.compile(r"^(\d+(\.\d+)?(ns|us|ms|s|m|h))+$")
+# WHY: `gate.py go --help` printed flags only, and callers then wrote go's own `-run 'A|B'`; the first thing a mode's
+# help shows after its flags is the form this tool wants.
+MODE_EPILOG = {
+    "go": ("Example, two tests by name (repeat --run, one name each):\n"
+           "  python3 gate.py go --tree T --pkg ./internal/x --run '^TestA$' --run '^TestB$'\n"
+           "Every rule and verdict: python3 gate.py --help"),
+}
 GO_FATAL_RE = re.compile(r"^(panic: |signal: |fatal error: )")
 GO_TIMED_OUT_RE = re.compile(r"^panic: test timed out")
 GO_RUNNING_RE = re.compile(r"^\t\t(\S+) \(\S+\)$")
@@ -239,7 +251,8 @@ def _build_parser():
     sub = ap.add_subparsers(dest="mode")
 
     def mode(name, tree=True):
-        p = sub.add_parser(name, allow_abbrev=False)
+        p = sub.add_parser(name, allow_abbrev=False, epilog=MODE_EPILOG.get(name),
+                           formatter_class=argparse.RawDescriptionHelpFormatter)
         p.add_argument("--tree", required=tree)
         p.add_argument("--out")
         p.add_argument("--expect", choices=("green", "red"), default="green")
@@ -251,6 +264,7 @@ def _build_parser():
     go = mode("go")
     go.add_argument("--pkg", action="append", default=[])
     go.add_argument("--run", action="append", default=[])
+    go.add_argument("--any-pkg", dest="any_pkg", action="store_true")
     go.add_argument("--integ", action="store_true")
     go.add_argument("--race", action="store_true")
     go.add_argument("--all", action="store_true")
@@ -294,10 +308,28 @@ def _build_parser():
     return ap
 
 
+# WHY these: with any of them a `|` need not separate two whole names. go cuts the pattern at `/` into levels before
+# it reads each level as a regexp, a group or a class can hold a `|` of its own, and a backslash makes one literal.
+RUN_NOT_PLAIN_RE = re.compile(r"[()\[\]\\/]")
+
+
+def _split_plain_alternation(pattern):
+    """`A|B` as [A, B] when that is all the `|` can mean; any other pattern as itself, for _validate_go to refuse."""
+    parts = pattern.split("|")
+    if len(parts) == 1 or RUN_NOT_PLAIN_RE.search(pattern) or not all(p.strip() for p in parts):
+        return [pattern]
+    return parts
+
+
 def parse_args(argv):
     ns = _build_parser().parse_args(argv)
     if not ns.mode:
         raise ToolError("missing mode: go, fe, fe-build, fe-checks, ai, lint or clean-docker")
+    if ns.mode == "go":
+        # WHY: callers write go's own `-run 'A|B'` (142 refusals in a month, most after reading --help). Split, each
+        # name gets its own unmatched check and go still receives `-run A|B`. Done here, not at run time, so recv.py
+        # and mutate.py read the names the run will check.
+        ns.run = [part for r in ns.run for part in _split_plain_alternation(r)]
     return ns
 
 
@@ -460,7 +492,7 @@ def _package_key(import_path, module):
     return import_path
 
 
-def parse_go_stream(path, rc, requested=(), run_patterns=(), module=None):
+def parse_go_stream(path, rc, requested=(), run_patterns=(), module=None, any_pkg=False):
     res = Result()
     pkgs, tests, raw_lines, build_lines = {}, {}, [], []
     build_failed = False
@@ -576,7 +608,9 @@ def parse_go_stream(path, rc, requested=(), run_patterns=(), module=None):
     if rc != 0 and not res.failed and not res.incomplete and not res.build:
         res.incomplete.append(f"go exited rc={rc} but the stream shows no failure")
 
-    for req in requested:
+    # WHY any_pkg: a --run over several packages matches in the ones that hold the test and nowhere else. The
+    # per-pattern check below still demands a match somewhere, and _verdict still demands a test that ran.
+    for req in () if any_pkg and run_patterns else requested:
         tail = req.rstrip("/")
         if tail.endswith("...") or tail in (".", "./"):
             continue
@@ -1172,7 +1206,12 @@ def _validate_go(ns, tree):
     piped = next((r for r in ns.run if "|" in r), None)
     if piped is not None:
         # WHY: the unmatched check reads one --run as one name, so a typo on either side of `|` would pass unseen.
-        raise ToolError(f"--run {piped}: `|` is not allowed; repeat the flag instead: --run A --run B")
+        # parse_args has already split the plain `A|B`; what is left has a group, a class, a level or an empty side.
+        raise ToolError(f"--run {piped}: this `|` cannot be read as whole names; repeat the flag instead: --run A --run B")
+    if ns.any_pkg and not ns.run:
+        raise ToolError("--any-pkg only applies with --run; without a filter a --pkg that runs no test is NO-TESTS")
+    if ns.any_pkg and (ns.build or ns.vet):
+        raise ToolError("--any-pkg only applies to test runs")
     if ns.integ and not ns.all and not ns.pkg and not (ns.build or ns.vet):
         raise ToolError("--integ without --pkg would run every package on one slot; use --all or name packages")
     if ns.timeout and not DURATION_RE.match(ns.timeout):
@@ -1697,7 +1736,7 @@ def _prepare(ns):
             return kind, argv, cwd, lambda p, rc: parse_plain_build(p, rc, "go"), None
         requested = [_norm_pkg(cwd, tree, p) for p in ns.pkg]
         module = _go_module(cwd)
-        return "go", argv, cwd, lambda p, rc: parse_go_stream(p, rc, requested, ns.run, module), None
+        return "go", argv, cwd, lambda p, rc: parse_go_stream(p, rc, requested, ns.run, module, ns.any_pkg), None
     if ns.mode == "lint":
         patterns = _validate_lint(ns, tree)
         return "lint", lint_argv(ns, tree, patterns), tree, None, _duration_seconds(ns.timeout)

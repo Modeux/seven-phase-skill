@@ -81,6 +81,10 @@ def main():
     for n in ("change.patch", "change-src.patch", "change-tests.patch", "change-docs.patch"):
         print(f"{n:<20} {(out / n).stat().st_size:>9} bytes")
     print("Excluded prefixes:", list(excludes), "- check files.txt holds only this change's files.")
+    # WHY: callers kept passing this directory where a checkout is wanted (recv.py --snapshot, gate.py --tree).
+    print(f"{out} holds patches, not a checkout. A tool that takes a tree (recv.py --snapshot, gate.py or mutate.py "
+          f"--tree) takes the one mkworktree.py builds from it:\n  python3 {pathlib.Path(__file__).resolve().parent / 'mkworktree.py'} "
+          f"--path {out / 'wt-snap'} --patch {out / 'change.patch'} --baseline {out / 'baseline.sha256'}")
 
 
 if __name__ == "__main__":

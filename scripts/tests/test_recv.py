@@ -577,7 +577,7 @@ class GateArgumentTest(Base):
         for bad in (f"{LOGGER_GATE} --tree /x", f"{LOGGER_GATE} --out /x", f"{LOGGER_GATE} --expect red",
                     f"{LOGGER_GATE} --tree=/x", f"{LOGGER_GATE} --out=/x", f"{LOGGER_GATE} --tre /x",
                     f"{LOGGER_GATE} --ou /x", f"{LOGGER_GATE} --exp red", f"{LOGGER_GATE} --overlay {overlay}",
-                    f"{LOGGER_GATE} --help", "clean-docker", "", "bogus", "go --pkg ./internal/nope",
+                    f"{LOGGER_GATE} --run TestA --any-pkg", f"{LOGGER_GATE} --help", "clean-docker", "", "bogus", "go --pkg ./internal/nope",
                     "fe --project nope", f"{LOGGER_GATE} 'unbalanced"):
             with self.subTest(gate=bad):
                 self.assertToolError(self.recv(gates=(bad,)))
@@ -1145,6 +1145,43 @@ class ToolErrorTest(Base):
         args = [str(x) for x in self.args()]
         args[args.index("--tree") + 1] = str(self.tmp / "gone")
         self.assertToolError(self.fresh(args))
+
+    def patch_dir(self):
+        patches = self.tmp / "impl" / "snap"
+        patches.mkdir(parents=True)
+        (patches / "change.patch").write_text("", encoding="utf-8")
+        return patches
+
+    def test_a_patch_directory_given_as_the_snapshot_names_the_tree_to_build(self):
+        self.change()
+        patches = self.patch_dir()
+        args = [str(x) for x in self.args()]
+        args[args.index("--snapshot") + 1] = str(patches)
+        r = self.fresh(args)
+        self.assertToolError(r)
+        self.assertIn("holds mkpatch.py's patches, not a checkout", r.stdout)
+        self.assertIn(f"mkworktree.py --path {patches / 'wt-snap'} --patch {patches / 'change.patch'} "
+                      f"--baseline {patches / 'baseline.sha256'}", r.stdout)
+
+    def test_a_patch_directory_given_as_the_snapshot_names_the_tree_already_built_beside_it(self):
+        self.change()
+        patches = self.patch_dir()
+        built = patches.parent / "wt-snap"
+        g(self.main, "worktree", "add", "-q", "--detach", str(built), "HEAD")
+        args = [str(x) for x in self.args()]
+        args[args.index("--snapshot") + 1] = str(patches)
+        r = self.fresh(args)
+        self.assertToolError(r)
+        self.assertIn(f"the tree built from them is {built}", r.stdout)
+        self.assertNotIn("mkworktree.py --path", r.stdout)
+
+    def test_a_plain_directory_given_as_the_snapshot_gets_no_patch_hint(self):
+        self.change()
+        args = [str(x) for x in self.args()]
+        args[args.index("--snapshot") + 1] = str(self.main / "docs")
+        r = self.fresh(args)
+        self.assertToolError(r)
+        self.assertNotIn("mkpatch.py", r.stdout)
 
     def test_root_equal_to_tree_is_a_tool_error(self):
         self.change()

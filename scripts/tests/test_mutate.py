@@ -1178,7 +1178,8 @@ class NarrowTest(MutateHarness):
         return next((x for x in text.splitlines() if x.startswith("NARROW ")), "")
 
     def expect_line(self, suffix="", **counts):
-        keys = ("tried", "killed", "fell_back", "disagreed", "invalid", "checked", "skipped", "unnarrowed")
+        keys = ("tried", "killed", "fell_back", "disagreed", "invalid", "checked", "skipped", "unnarrowed",
+                "fb_survived", "fb_missed", "fb_unusable")
         return "NARROW " + " ".join(f"{k}={counts.get(k, 0)}" for k in keys) + suffix
 
     def json_manifest(self, doc):
@@ -1330,7 +1331,8 @@ class NarrowTest(MutateHarness):
         listed = self.fresh_out("known-red.txt")
         self.fake_go(subset_mutant="go_red", whole_mutant="go_green")
         cases = {"every killer is a parent of a listed test": ("TestZZFail/old\nTestZZSub/bad_one/old\n",
-                                                                 self.expect_line("; decided by test: N-a", tried=1, fell_back=1),
+                                                                 self.expect_line("; decided by test: N-a", tried=1, fell_back=1,
+                                                                                  fb_unusable=1),
                                                                  "parents of known-red tests"),
                  "one killer is not": ("TestZZFail/old\n",
                                        self.expect_line("; test: disagreed: N-a", tried=1, disagreed=1, checked=1), "")}
@@ -1351,7 +1353,7 @@ class NarrowTest(MutateHarness):
         subset, whole = self.go_tests()
         self.assertEqual((len(subset), len(whole)), (2, 2))  # each command proves itself green unmutated first
         line = self.narrow_line(r.stdout)
-        self.assertEqual(line, self.expect_line("; decided by test: N-a", tried=1, fell_back=1))
+        self.assertEqual(line, self.expect_line("; decided by test: N-a", tried=1, fell_back=1, fb_missed=1))
         row = self.summary_row()
         self.assertEqual((row["result"], row["narrow_result"], row["fell_back"], row["narrow"]),
                          ("KILLED", "SURVIVED", True, "--run '^Test'"))
@@ -1372,7 +1374,45 @@ class NarrowTest(MutateHarness):
                 r = self.mutate(self.manifest(self.narrow_block(narrow=narrow)), out=out)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertEqual(tuple(map(len, self.go_tests())), runs)
-                self.assertEqual(self.narrow_line(r.stdout), self.expect_line("; decided by test: N-a", tried=1, fell_back=1))
+                self.assertEqual(self.narrow_line(r.stdout),
+                                 self.expect_line("; decided by test: N-a", tried=1, fell_back=1, fb_unusable=1))
+
+    def test_a_mutant_the_test_line_lets_through_as_well_is_counted_apart_from_a_missed_one(self):
+        self.fake_go(subset_mutant="go_green", whole_mutant="go_green")
+        r = self.mutate(self.manifest(self.narrow_block()))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("KILLED=0 SURVIVED=1 INVALID=0", r.stdout.splitlines()[0])
+        self.assertEqual(self.narrow_line(r.stdout),
+                         self.expect_line("; decided by test: N-a", tried=1, fell_back=1, fb_survived=1))
+
+    def test_a_go_subset_need_only_match_in_one_of_the_packages_the_test_line_names(self):
+        def on_mutant(fixture):
+            return [{"path": str(self.go_file), "contains": "MUTANT", "use": go_replay(fixture)}]
+        (self.wt / "backend-golang/internal/tag").mkdir(parents=True, exist_ok=True)
+        # the subset unmutated: TestZZOk runs in logger, internal/tag runs nothing
+        self.fake(go={"argv": [{"has": ["-run"], "use": {"when": on_mutant("go_red"), **go_replay("go_multi_partial")}}],
+                      "when": on_mutant("go_red"), **go_replay("go_two_pkgs_green")})
+        two = "go --pkg ./internal/logger --pkg ./internal/tag"
+        r = self.mutate(self.manifest(self.narrow_block(test=two, narrow="--run ^TestZZOk")))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("KILLED=1 SURVIVED=0 INVALID=0", r.stdout.splitlines()[0])
+        self.assertEqual(self.narrow_line(r.stdout), self.expect_line(tried=1, killed=1, checked=1))
+        row = self.summary_row()
+        self.assertEqual((row["narrow_result"], row["fell_back"], row["narrow"]), ("KILLED", False, "--run '^TestZZOk'"))
+        subset, whole = self.go_tests()
+        self.assertEqual((len(subset), len(whole)), (2, 2))
+        for argv in subset:
+            self.assertEqual(argv[-2:], ["./internal/logger", "./internal/tag"])
+            self.assertNotIn("--any-pkg", argv)
+
+    def test_a_test_line_that_filters_by_itself_still_needs_a_test_in_every_package(self):
+        (self.wt / "backend-golang/internal/tag").mkdir(parents=True, exist_ok=True)
+        self.fake(go=go_replay("go_multi_partial"))
+        block = ("=== T-a flips the value\ntest: go --pkg ./internal/logger --pkg ./internal/tag --run ^TestZZOk\n"
+                 f"file: {GO_REL}\n<<<<<<< old\n\"ORIGINAL\"\n=======\n\"MUTANT\"\n>>>>>>> new\n")
+        r = self.mutate(self.manifest(block))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("baseline NO-TESTS", self.summary_row()["reason"])
 
     def test_a_mutant_that_breaks_the_subset_run_is_invalid_without_a_second_run(self):
         self.fake_go(subset_mutant="go_compile_error", whole_mutant="go_red")
