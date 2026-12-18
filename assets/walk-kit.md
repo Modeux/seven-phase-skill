@@ -65,6 +65,34 @@ const { page, walk, close } = await launch({ kit: '<套件>', round: 'r1' });  /
 
 **收環境**：任務交付前不必自己跑 `env.sh <輪次> dropdb`，`scripts/cleanup.py`（`phases/7-converge.md` §5）會照每一輪 `run/env.log` 記的 port、樹與資料庫名，連同 `pids/` 一起收掉。所以 `env.log` 與 `pids/` 不要手動刪——刪了它就找不到這包起過什麼。
 
+## 先看索引，再查原始值
+
+每次執行結束先看 `<輪次>/run/index.json`（`version: 1`）。索引內的證據路徑相對於 `run/`。完整的 `summary.json`、各步 JSON、截圖與 `console.log` 照留。版面、對比、窄寬即使 PASS 也要開原圖，讀碼、重現、追加情境照做。
+
+站在 walk 目錄查，換掉輪次、步號或檔名即可。查詢只讀，舊輪次沒有索引時可直接給 `run/` 或 `run/summary.json`，會從摘要在記憶體產生索引。
+
+```bash
+runner=~/.claude/skills/seven-phase/scripts/run_kit.mjs
+node "$runner" --query r1/run
+node "$runner" --query r1/run --steps 1,2 --fields 'checks,prep,db2,s1.controls,s1.masterDescribedBy'
+node "$runner" --query r1/run --steps step-w3c-contrast.js --fields 'fails,sane,out.*.*.ratioPixels,out.*.*.ratioComputed'
+node "$runner" --query r1/run --steps 2 --fields 'problems,res.light.*.width,res.light.*.result.fields.*.inputToIdle'
+node "$runner" --query r1/run --steps 3,4 --fields 'seconds,plainDrops,focusDrops,blockedWrites,idleLines,prep'
+node "$runner" --query r1/run --steps 1,2 --fields 'checks,a.toastsAtA,a.bannerRect,back.bannerRect,covered,errs,rows.*.result'
+node "$runner" --query r1/run --steps 3,4,5,6,7 --fields '*'
+node "$runner" --query r2/run --previous r1/run/summary.json
+```
+
+- `--steps` 可混用步號、腳本檔名與編號 JSON 檔名，同一腳本重複跑時用步號區分。`--fields` 從原始 `result` 取值，點號往下一層，陣列從 0 起算，`*` 展開該層所有鍵或索引。比對 `values` 與 `absent` 可分清實際的 null 和缺欄。單用 `--fields '*'` 取完整結果，不受 stdout 的 220 字預覽限制。
+- 先查 `fatal`、`signal`、`setupError`、`noSteps`、根層與逐步的 `missing`。舊檔可能還在，本次沒產出的證據也算缺檔。`complete`／每步 `completed` 只表示跑完，FAIL 也可能跑完。`steps[]` 列 `n/step/cfg/status/seconds`、`reason`／`error`、原始 `file` 與 `screenshots`。DONE 沒有布林判定，ERROR（含逾時）、INTERRUPTED、NOT_RUN 都不能算過。收到 SIGTERM 先留當下進度，若執行器繼續收尾，最後仍保留 `signal`。
+- `findings` 保留巢狀的失敗欄位與值（含 checks、actual、fails、problems）、焦點掉落、被擋寫入和錯誤，PASS 也列。自訂斷言若只回 `ok:false`，索引無法推回預期值，查該步完整結果與腳本。`console.errorCount` 和 `messages` 統計 [error]、[pageerror]，同訊息合併計次。先查原因，模擬錯誤、換頁、跨斷點與被攔寫入要分別判讀。
+- `previous` 只在找到上一輪時出現。自動取同一證據目錄內、同 kit／引擎／裝置、開始前最近結束的摘要（含同目錄覆寫前）。按腳本、CFG 和同組出現次序配對，列增減、判定、變動的結果欄位與前次異常。若中間有局部重跑，用 `--previous` 指定要對照的完整摘要。
+
+**計時怎麼讀**　新版摘要和索引的 `timing.elapsedMs` 從準備執行到關閉瀏覽器，`focusMs` 為焦點探針耗時，`focusPercent` 為占比。舊摘要沒有的計時不補零。`setupTiming` 記登入等準備，逐步的 `timing` 也寫進各步 JSON。
+
+- `timing.states[]` 每次 focusProbe 一列。`state` 是狀態名，`buttons` 是可按鈕數（未列舉完為 null），`entries` 含首次進入，`reentries` 只算其後重進，按實際呼叫計次。`complete` 記探針是否跑完，`drops` 和 `blockedWrites` 保留探針原始觀測。
+- 步驟與狀態都以毫秒計。`enterMs` 含整個 enter 回呼，`networkIdleMs` 是 go 等網路安靜，`reloadMs` 是整頁 goto 到 DOMContentLoaded（含首次載入），`keyMs` 是按鍵，`viewportMs` 含跨斷點及還原，`screenshotMs` 是截圖。分段量共用函式與 runner 的呼叫，腳本直接呼叫 Playwright 的時間只會進外層總時。中斷時含已等的部分。分段有重疊，不能加總當牆鐘，焦點占比用 `focusMs / elapsedMs`。
+
 ## 重走怎麼用（第 5 階段修完重走、第 7 階段收尾）
 0. **硬條件：主 session 派工前**跑 `env.sh <輪次>`，再一次跑完套件（任務書沒有 `<輪次>/run/summary.json` 路徑就不派；agent 不為這一輪新寫 `runN.mjs`——要加的步驟加進套件，算進同一塊的兩輪停損。為什麼：journey-scene-layer 沒用上 runner，第 9、10 輪各自新寫一套腳本；第 11 輪沿用第十輪腳本，20 分鐘重量完）：`node ~/.claude/skills/seven-phase/scripts/run_kit.mjs --kit <套件> --round <輪次> --fingerprint '<本包 DOM 指紋選擇器>' [--steps …|--plan plan.json] [--cfg '{"step-x.js":{…}}']`（exit 0 全過／1 有步驟失敗／2 起環境或指紋失敗——2 就先修環境，不派；指紋在 login.js 之後最多等 `--fingerprint-timeout` 秒、預設 15，等不到才算錯樹）。任務書附 `<輪次>/run/summary.json` 路徑、stdout 摘要與修片 diff 的路徑＋`--stat`（不貼全文，agent 用 `grep -n`／`sed -n` 只讀要的 hunk），寫明：**不再用 MCP 逐支重跑套件步驟**；runner 標 PASS 的版面／對比／窄寬步驟仍要看它的截圖（R2-1：腳本過、320 截圖才看到裁切）；截圖一回合並行讀多張。為什麼：14 天 46 次 ui-lane-reviewer，78% 牆鐘是模型回合、中位 102 次幾乎全串行的 request，模型在當 test runner；每支步驟一回合、手改 CFG 又一回合。
 1. 讀 runner 結果，失敗步驟與修片碰到的步驟逐步比對上一輪；需要逐幀 sampler、注入、手動操作的才開 MCP 瀏覽器。

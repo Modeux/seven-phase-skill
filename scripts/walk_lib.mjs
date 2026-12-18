@@ -11,11 +11,65 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 export const DEFAULT_ACTION_TIMEOUT_MS = 10_000;
 // INVARIANT: matches Playwright's own default; steps without `walk` run on it so live kits keep their timing.
 export const PLAYWRIGHT_DEFAULT_TIMEOUT_MS = 30_000;
 const NAVIGATION_TIMEOUT_MS = 30_000;
+
+// WHY: a step can keep running after Promise.race times out. Its enter() calls must never charge the next step.
+const timingScope = new AsyncLocalStorage();
+const counters = () => ({ networkIdleMs: 0, reloadMs: 0, keyMs: 0, viewportMs: 0, screenshotMs: 0 });
+
+export function startTiming() {
+  const start = performance.now();
+  const total = { ...counters(), focusMs: 0, enterMs: 0 };
+  const states = [];
+  const pending = new Set();
+  // WHY: concurrent probes share wall time. Counting overlapping intervals twice inflates the kit share.
+  const scope = { total, states, pending, focus: { active: 0 } };
+  return {
+    run: (fn) => timingScope.run(scope, fn),
+    snapshot() {
+      const now = performance.now();
+      const copy = (target) => {
+        const out = { ...target };
+        // WHY: on timeout or SIGTERM the slowest operation may still be in flight.
+        for (const p of pending) if (p.targets.includes(target)) out[p.key] += now - p.start;
+        for (const k of Object.keys(out)) if (k.endsWith('Ms')) out[k] = Math.round(out[k] * 10) / 10;
+        return out;
+      };
+      return { elapsedMs: Math.round(now - start), ...copy(total), states: states.map((s) => ({
+        ...copy(s), drops: [...s.drops], blockedWrites: [...s.blockedWrites],
+      })) };
+    },
+  };
+}
+
+function startSegment(key, targets) {
+  const scope = timingScope.getStore();
+  if (!scope) return () => {};
+  const p = { start: performance.now(), key, targets: targets || [scope.total, scope.state].filter(Boolean) };
+  scope.pending.add(p);
+  return () => {
+    const ms = performance.now() - p.start;
+    for (const t of p.targets) t[key] += ms;
+    scope.pending.delete(p);
+  };
+}
+
+// INVARIANT: return Playwright's own promise. Timing must not insert a wait, retry, or swallow a rejection.
+export function measure(key, action) {
+  if (!timingScope.getStore()) return action();
+  const stop = startSegment(key);
+  try {
+    const promise = action();
+    if (promise instanceof Promise) promise.then(stop, stop);
+    else stop();
+    return promise;
+  } catch (e) { stop(); throw e; }
+}
 
 // Overridable from <kit>/walk.config.json.
 const DEEPWEAVE_DEFAULTS = {
@@ -263,7 +317,7 @@ function makeWalk(page, { roundDir, cfg, errors, actionTimeoutMs = DEFAULT_ACTIO
       const rows = [];
       for (const width of list) {
         try {
-          await page.setViewportSize({ width, height: height ?? vp.height });
+          await measure('viewportMs', () => page.setViewportSize({ width, height: height ?? vp.height }));
           await settle();
           rows.push({ width, result: await fn(width) });
         } catch (e) {
@@ -271,7 +325,7 @@ function makeWalk(page, { roundDir, cfg, errors, actionTimeoutMs = DEFAULT_ACTIO
         }
       }
       try {
-        await page.setViewportSize(vp);
+        await measure('viewportMs', () => page.setViewportSize(vp));
         await settle();
       } catch (e) {
         // WHY throw: later steps would measure at the wrong width with nothing to say so. Rows travel on the error.
@@ -296,7 +350,7 @@ function makeWalk(page, { roundDir, cfg, errors, actionTimeoutMs = DEFAULT_ACTIO
         ({ start: out.start } = await page.evaluate(inPage(tabLanding, { reset: true })));
         let ended = false;
         for (let i = 0; i < max && !ended; i++) {
-          await page.keyboard.press(key);
+          await measure('keyMs', () => page.keyboard.press(key));
           await settle();
           const hit = await page.evaluate(inPage(tabLanding, {}));
           ended = hit.kind !== 'stop';
@@ -470,9 +524,9 @@ function makeWalk(page, { roundDir, cfg, errors, actionTimeoutMs = DEFAULT_ACTIO
     async shot(name, target) {
       fs.mkdirSync(roundDir, { recursive: true });
       const file = path.join(roundDir, `${name}.png`);
-      if (target && (target.clip || target.fullPage)) await page.screenshot({ path: file, ...target });
-      else if (target) await locate(target).first().screenshot({ path: file });
-      else await page.screenshot({ path: file });
+      if (target && (target.clip || target.fullPage)) await measure('screenshotMs', () => page.screenshot({ path: file, ...target }));
+      else if (target) await measure('screenshotMs', () => locate(target).first().screenshot({ path: file }));
+      else await measure('screenshotMs', () => page.screenshot({ path: file }));
       return file;
     },
 
@@ -545,6 +599,13 @@ function makeWalk(page, { roundDir, cfg, errors, actionTimeoutMs = DEFAULT_ACTIO
         ? null : document.activeElement ? 'BODY' : 'null'));
       const vp = page.viewportSize();
       const blocked = new Set();
+      const scope = timingScope.getStore();
+      // WHY: JSON discards named properties of arrays and some kits return only a subset of the drops.
+      const stats = { state, buttons: null, entries: 0, reentries: 0, enterMs: 0, ...counters(),
+        elapsedMs: 0, complete: false, drops: [], blockedWrites: blocked };
+      scope?.states.push(stats);
+      if (scope && scope.focus.active++ === 0) scope.focus.stop = startSegment('focusMs', [scope.total]);
+      const endState = startSegment('elapsedMs', [stats]);
       const guard = (route) => {
         const req = route.request();
         if (['GET', 'HEAD', 'OPTIONS'].includes(req.method())) return route.fallback();
@@ -553,42 +614,57 @@ function makeWalk(page, { roundDir, cfg, errors, actionTimeoutMs = DEFAULT_ACTIO
         blocked.add(`${req.method()} ${path}`);
         return route.abort();
       };
-      if (!allowWrites) await page.route('**/*', guard);
       try {
-        const drops = await probe();
-        drops.blockedWrites = [...blocked];
+        if (!allowWrites) await page.route('**/*', guard);
+        let drops;
+        try {
+          drops = await timingScope.run(scope && { ...scope, state: stats }, probe);
+          drops.blockedWrites = [...blocked];
+          stats.drops = drops.map((drop) => ({ ...drop }));
+        } finally {
+          if (!allowWrites) await page.unroute('**/*', guard);
+        }
+        stats.complete = true;
         return drops;
       } finally {
-        if (!allowWrites) await page.unroute('**/*', guard);
+        endState();
+        if (scope && --scope.focus.active === 0) scope.focus.stop();
+      }
+
+      function enterState() {
+        stats.entries++;
+        stats.reentries = stats.entries - 1;
+        return measure('enterMs', enter);
       }
 
       async function probe() {
-      await enter();
-      const names = await page.locator(sel).evaluateAll((els) => els.map((e) =>
-        (e.getAttribute('aria-label') || e.textContent || e.title || '').trim().replace(/\s+/g, ' ')));
-      const drops = [];
-      for (let i = 0; i < names.length; i++) {
-        const button = names[i] || `#${i}`;
-        if (i) await enter();
-        const url = page.url();
-        await page.locator(sel).nth(i).focus();
-        await page.keyboard.press('Enter');
-        await settle();
-        const active = await lost();
-        if (active) drops.push({ state, button, active, navigated: page.url() !== url });
-        for (const bp of breakpoints) {
-          await enter();
+        await enterState();
+        const names = await page.locator(sel).evaluateAll((els) => els.map((e) =>
+          (e.getAttribute('aria-label') || e.textContent || e.title || '').trim().replace(/\s+/g, ' ')));
+        stats.buttons = names.length;
+        const drops = stats.drops;
+        for (let i = 0; i < names.length; i++) {
+          const button = names[i] || `#${i}`;
+          if (i) await enterState();
+          const url = page.url();
           await page.locator(sel).nth(i).focus();
-          const width = vp.width > bp ? bp - 1 : bp + 1;
-          await page.setViewportSize({ width, height: vp.height });
+          await measure('keyMs', () => page.keyboard.press('Enter'));
           await settle();
-          const crossedActive = await lost();
-          await page.setViewportSize(vp);
-          await settle();
-          if (crossedActive) drops.push({ state, button, active: crossedActive, crossed: `${vp.width}→${width}` });
+          const active = await lost();
+          if (active) drops.push({ state, button, active, navigated: page.url() !== url });
+          for (const bp of breakpoints) {
+            await enterState();
+            await page.locator(sel).nth(i).focus();
+            const width = vp.width > bp ? bp - 1 : bp + 1;
+            await measure('viewportMs', () => page.setViewportSize({ width, height: vp.height }));
+            await settle();
+            const crossedActive = await lost();
+            await measure('viewportMs', () => page.setViewportSize(vp));
+            await settle();
+            if (crossedActive) drops.push({ state, button, active: crossedActive, crossed: `${vp.width}→${width}` });
+          }
         }
-      }
-      return drops;
+        return drops;
       }
     },
 
@@ -633,8 +709,8 @@ function makeWalk(page, { roundDir, cfg, errors, actionTimeoutMs = DEFAULT_ACTIO
           + 'Pass { reload: true } if a reload is what you mean; for in-app navigation click the app\'s own link or button.');
       }
       loadedThisStep.add(pagePath);
-      await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
-      await page.goto(url, { waitUntil: 'domcontentloaded' });
+      await measure('networkIdleMs', () => page.waitForLoadState('networkidle', { timeout: 5000 })).catch(() => {});
+      await measure('reloadMs', () => page.goto(url, { waitUntil: 'domcontentloaded' }));
       if (waitFor) await page.locator(waitFor).first().waitFor();
     },
 

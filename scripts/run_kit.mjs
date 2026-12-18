@@ -14,13 +14,24 @@
 // Exit: 0 every step ok; 1 a step failed, threw, or returned ok:false; 2 setup failed (browser, login, fingerprint, files).
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_ACTION_TIMEOUT_MS, PLAYWRIGHT_DEFAULT_TIMEOUT_MS, launch } from './walk_lib.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { performance } from 'node:perf_hooks';
+import { DEFAULT_ACTION_TIMEOUT_MS, PLAYWRIGHT_DEFAULT_TIMEOUT_MS, launch, measure, startTiming } from './walk_lib.mjs';
 
 function arg(name, def) {
   const i = process.argv.indexOf(`--${name}`);
   if (i < 0) return def;
   const v = process.argv[i + 1];
   return v === undefined || v.startsWith('--') ? true : v;
+}
+
+if (arg('query')) {
+  // WHY: a large query piped to a file must drain stdout before Node exits.
+  try {
+    const text = JSON.stringify(query(arg('query')), null, 2);
+    await new Promise((resolve) => process.stdout.write(text + '\n', resolve));
+  } catch (e) { console.error(e.message); process.exit(2); }
+  process.exit(0);
 }
 
 const kit = path.resolve(arg('kit', ''));
@@ -36,8 +47,64 @@ const roundDir = path.join(evidence, round);
 const runDir = path.join(roundDir, 'run');
 fs.mkdirSync(runDir, { recursive: true });
 
+const summary = { round, kit, engine: arg('engine'), device: arg('device') || null, startedAt: new Date().toISOString(), steps: [] };
+const started = performance.now();
+let plan = [];
+let active, fatal, signal, setupTimer, consoleLog, savedJSON;
+const logErrors = [];
+const failedEvidence = [];
+if (arg('trace')) summary.trace = 'trace.zip';
+const summaryFile = path.join(runDir, 'summary.json');
+process.on('uncaughtExceptionMonitor', (e) => { fatal = String(e?.stack || e); });
+process.once('exit', (code) => saveIndex(code));
+process.once('SIGTERM', () => {
+  signal = { name: 'SIGTERM', step: active?.row.n ?? null };
+  saveIndex(null);
+  // INVARIANT: leave Playwright's own SIGTERM cleanup and exit status alone, or restore the default signal action.
+  if (!process.listenerCount('SIGTERM')) process.kill(process.pid, 'SIGTERM');
+});
+// WHY: --steps often overwrites the same round. Never infer this run's plan from leftover numbered files.
+const prior = readSummary(summaryFile);
+
+function saveIndex(exitCode) {
+  try {
+    // WHY: compare the JSON that was actually saved. Some kits return objects with getters or a custom toJSON.
+    const data = savedJSON ? JSON.parse(savedJSON) : { ...summary, steps: [...summary.steps] };
+    const { steps } = data;
+    if (active) {
+      const { row, before, timer } = active;
+      const timing = timer.snapshot();
+      let screenshots = [];
+      try { screenshots = changedShots(before); } catch (e) { failedEvidence.push(e.message); }
+      steps.push({ n: row.n, step: row.step, cfg: row.cfg, timing, seconds: timing.elapsedMs / 1000, status: 'INTERRUPTED',
+        error: row.error || fatal || signal?.name || `exit ${exitCode}`, screenshots });
+    }
+    if (Array.isArray(plan)) {
+      for (const p of plan.slice(steps.length)) {
+        steps.push({ n: steps.length + 1, step: String(p?.step ?? '?'), cfg: p?.cfg, status: 'NOT_RUN' });
+      }
+    }
+    data.setupTiming ??= setupTimer?.snapshot();
+    data.timing ??= totalTiming(data);
+    const index = makeIndex(runDir, data, { written: !!savedJSON, logErrors, prior, signal, fatal, exitCode });
+    if (!consoleLog) failedEvidence.push('console.log');
+    index.missing.push(...failedEvidence.filter((f) => !index.missing.includes(f)));
+    const file = path.join(runDir, 'index.json');
+    fs.writeFileSync(`${file}.${process.pid}`, JSON.stringify(index, null, 2));
+    fs.renameSync(`${file}.${process.pid}`, file);
+  } catch (e) {
+    // INVARIANT: an index failure must not turn a failed kit green or change its exit code.
+    console.error(`index.json: ${e.message}`);
+  }
+}
+
+function totalTiming(data) {
+  const elapsedMs = Math.round(performance.now() - started);
+  const focusMs = Math.round(data.steps.reduce((ms, row) => ms + (row.timing?.focusMs || 0), data.setupTiming?.focusMs || 0));
+  return { elapsedMs, focusMs, focusPercent: elapsedMs ? Math.round(1000 * focusMs / elapsedMs) / 10 : null };
+}
+
 const cfgAll = arg('cfg') ? JSON.parse(arg('cfg')) : {};
-let plan;
 if (arg('plan')) plan = JSON.parse(fs.readFileSync(arg('plan'), 'utf8'));
 else {
   const s = arg('steps', 'all');
@@ -48,7 +115,11 @@ else {
 }
 plan = plan.map((p) => ({ ...p, cfg: { ...(cfgAll[p.step] || {}), ...(p.cfg || {}) } }));
 for (const p of [{ step: 'login.js' }, ...plan]) {
-  if (!fs.existsSync(path.join(kit, p.step))) { console.error(`missing ${p.step} in ${kit}`); process.exit(2); }
+  if (!fs.existsSync(path.join(kit, p.step))) {
+    fatal = `missing ${p.step} in ${kit}`;
+    console.error(fatal);
+    process.exit(2);
+  }
 }
 
 // INVARIANT: kit scripts stay single function expressions, `async (page, walk) => {...}`; `async (page) => {...}`
@@ -75,12 +146,16 @@ function pngs() {
   return out;
 }
 
+function changedShots(before) {
+  return [...pngs()].filter(([f, m]) => before.get(f) !== m).map(([f]) => f);
+}
+
 function brief(v, n = 220) {
   const s = typeof v === 'string' ? v : JSON.stringify(v);
   return s && s.length > n ? `${s.slice(0, n)}…` : s;
 }
 
-const consoleLog = fs.createWriteStream(path.join(runDir, 'console.log'));
+consoleLog = fs.createWriteStream(path.join(runDir, 'console.log'));
 const actionTimeoutMs = arg('action-timeout') ? Number(arg('action-timeout')) * 1000 : DEFAULT_ACTION_TIMEOUT_MS;
 let session;
 try {
@@ -96,9 +171,13 @@ try {
     storageState: false,
     actionTimeoutMs,
     config: { app: arg('base-url'), api: arg('api') },
-    onLog: (line) => consoleLog.write(`${line}\n`),
+    onLog: (line) => {
+      if (/^\[(error|pageerror)\]/.test(line)) logErrors.push(line);
+      consoleLog.write(`${line}\n`);
+    },
   });
 } catch (e) {
+  fatal = e.message;
   console.error(`SETUP FAILED: ${e.message}`);
   process.exit(2);
 }
@@ -118,11 +197,13 @@ async function run(file, cfg) {
   } finally { clearTimeout(timer); }
 }
 
-const summary = { round, kit, engine: browser.browserType().name(), device: arg('device') || null, startedAt: new Date().toISOString(), steps: [] };
+summary.engine = browser.browserType().name();
+summary.startedAt = new Date().toISOString();
+setupTimer = startTiming();
 let setupFailed = false;
 try {
-  if (arg('base-url')) await page.goto(String(arg('base-url')));
-  summary.login = await run('login.js', {});
+  if (arg('base-url')) await setupTimer.run(() => measure('reloadMs', () => page.goto(String(arg('base-url')))));
+  summary.login = await setupTimer.run(() => run('login.js', {}));
   // WHY: the agent's own probe scripts reuse this instead of logging in again (history 11-03).
   // INVARIANT: holds a dev session token — stays under the evidence dir (repo tmp/, gitignored).
   summary.storageState = path.join(runDir, 'storage-state.json');
@@ -139,29 +220,36 @@ try {
 } catch (e) {
   setupFailed = true;
   summary.setupError = String(e && e.stack || e);
-  await page.screenshot({ path: path.join(runDir, 'setup-FAIL.png') }).catch(() => {});
+  await setupTimer.run(() => measure('screenshotMs', () => page.screenshot({ path: path.join(runDir, 'setup-FAIL.png') })))
+    .catch(() => { failedEvidence.push('setup-FAIL.png'); });
 }
+summary.setupTiming = setupTimer.snapshot();
 
 if (!setupFailed) {
   for (const [i, p] of plan.entries()) {
-    const tag = `${String(i + 1).padStart(2, '0')}-${p.step.replace(/\.js$/, '')}`;
+    const tag = tagOf({ n: i + 1, step: p.step });
     const before = pngs();
     const t0 = Date.now();
     const row = { n: i + 1, step: p.step, cfg: p.cfg };
+    const timer = startTiming();
+    active = { row, timer, before };
     try {
-      row.result = await run(p.step, p.cfg);
+      row.result = await timer.run(() => run(p.step, p.cfg));
       row.status = row.result && row.result.ok === false ? 'FAIL' : row.result && row.result.ok === true ? 'PASS' : 'DONE';
     } catch (e) {
       row.status = 'ERROR';
       row.error = String(e && e.stack || e).slice(0, 2000);
       const shot = path.join(runDir, `${tag}-ERROR.png`);
-      await page.screenshot({ path: shot }).catch(() => {});
+      await timer.run(() => measure('screenshotMs', () => page.screenshot({ path: shot })))
+        .catch(() => { failedEvidence.push(path.basename(shot)); });
       row.errorShot = shot;
     }
     row.seconds = Math.round((Date.now() - t0) / 100) / 10;
-    row.screenshots = [...pngs()].filter(([f, m]) => before.get(f) !== m).map(([f]) => f);
+    row.timing = timer.snapshot();
+    row.screenshots = changedShots(before);
     fs.writeFileSync(path.join(runDir, `${tag}.json`), JSON.stringify(row, null, 2));
     summary.steps.push(row);
+    active = null;
     // WHY: one short line per step — the agent reads this stdout, the full JSON stays on disk.
     const head = row.error ? row.error.replace(/\x1b\[[0-9;]*m/g, '').split('\n')[0] : row.result;
     console.log(`${row.status.padEnd(5)} ${tag} ${row.seconds}s shots=${row.screenshots.length} ${brief(head)}`);
@@ -172,10 +260,236 @@ if (arg('trace')) await context.tracing.stop({ path: path.join(runDir, 'trace.zi
 await browser.close();
 consoleLog.end();
 summary.finishedAt = new Date().toISOString();
-fs.writeFileSync(path.join(runDir, 'summary.json'), JSON.stringify(summary, null, 2));
+summary.timing = totalTiming(summary);
+const output = JSON.stringify(summary, null, 2);
+fs.writeFileSync(summaryFile, output);
+savedJSON = output;
 const bad = summary.steps.filter((s) => s.status === 'FAIL' || s.status === 'ERROR');
 const done = summary.steps.filter((s) => s.status === 'DONE');
 if (setupFailed) console.log(`SETUP FAILED: ${brief(summary.setupError, 400)}`);
 console.log(`summary ${path.join(runDir, 'summary.json')}  pass=${summary.steps.length - bad.length - done.length} done(no ok field)=${done.length} fail=${bad.length}`);
 if (bad.length) console.log(`rerun: --steps ${[...new Set(bad.map((s) => s.step))].join(',')}`);
 process.exit(setupFailed ? 2 : bad.length ? 1 : 0);
+
+function readSummary(file) {
+  try {
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (Array.isArray(data?.steps) && data.steps.every((s) => typeof s?.step === 'string')) return data;
+  } catch { /* WHY: only the current summary is required. Old rounds may have been archived. */ }
+}
+
+function isFile(file) {
+  try { return fs.statSync(file).isFile(); } catch { return false; }
+}
+
+function tagOf({ n, step }) {
+  return `${String(n).padStart(2, '0')}-${step.replace(/\.js$/, '')}`;
+}
+
+// WHY: result.ok is only the step's verdict. A PASS can still contain a caught walk.at error, a
+// navigated drop or a failed assertion deep inside an array. Preserve paths and actual values.
+function findings(result, shots) {
+  const out = Object.create(null);
+  function visit(value, prefix = '', assertion = false) {
+    if (!value || typeof value !== 'object') return;
+    for (const [key, v] of Object.entries(value)) {
+      const field = prefix ? `${prefix}.${key}` : key;
+      if (shots && /shot/i.test(key)) {
+        for (const f of Array.isArray(v) ? v : [v]) {
+          if (typeof f === 'string' && /\.(png|jpe?g|webp)$/i.test(f) && !f.includes('://')) shots.add(f);
+        }
+      }
+      const check = /^(checks?|assertions?|asserts?|expectations?)$/i.test(key);
+      const verdict = /^(ok|pass|passed|success|sane)$/i.test(key);
+      const issue = /^(fails?|failed|failures?|failedChecks|problems?|errs?|errors?|pageErrors?|consoleErrors?|skipped|missing|symptom|violations?)$/i.test(key)
+        || /^(focusDrops?|drops|plainDrops|droppedToBody|blockedWrites.*|writesAborted|blocked|covered)$/i.test(key);
+      const populated = Array.isArray(v) ? v.length : v && (typeof v !== 'object' || Object.keys(v).length);
+      if ((issue && populated) || (key === 'status' && /^(FAIL|FAILED|ERROR|DONE|SKIP|UNKNOWN)$/i.test(v))) out[field] = v;
+      else if ((assertion || check || verdict) && v !== true && (v === null || typeof v !== 'object')) {
+        out[field] = v;
+        for (const name of ['actual', 'expected', 'reason', 'message', 'field', key + 'Actual']) {
+          if (Object.hasOwn(value, name)) out[prefix ? `${prefix}.${name}` : name] = value[name];
+        }
+        if (assertion && !verdict && Object.hasOwn(result, key)) out[key] = result[key];
+        if (assertion && Object.hasOwn(result, key + 'Actual')) out[key + 'Actual'] = result[key + 'Actual'];
+      } else visit(v, field, assertion || check);
+    }
+  }
+  visit(result);
+  if (Object.keys(out).length) {
+    for (const k of ['actual', 'expected']) if (Object.hasOwn(result, k)) out[k] = result[k];
+  }
+  return out;
+}
+
+function indexStep(dir, row) {
+  const { n, step, cfg, status = 'UNKNOWN', seconds = null, error, timing } = row;
+  const completed = ['PASS', 'FAIL', 'DONE'].includes(status);
+  const file = `${tagOf(row)}.json`;
+  const shots = new Set(row.screenshots || []);
+  if (row.errorShot) shots.add(row.errorShot);
+  const issues = findings(row.result, shots);
+  const screenshots = [...new Set([...shots].map((s) => path.relative(dir, path.resolve(dir, '..', s))))];
+  const missing = [file, ...screenshots].filter((f) => !isFile(path.resolve(dir, f)));
+  if (['NOT_RUN', 'INTERRUPTED'].includes(status) && !missing.includes(file)) missing.push(file);
+  const item = { n, step, cfg, status, completed, seconds, file, screenshots, timing };
+  if (missing.length) item.missing = missing;
+  if (error) item.error = error;
+  if (Object.keys(issues).length) item.findings = issues;
+  if (status === 'FAIL') {
+    item.reason = row.result?.reason || row.result?.message || row.result?.symptom || row.result?.fails?.[0] || 'result.ok=false';
+    // WHY: older repro steps define no checks. Keep the measurements for short ones, and point at every
+    // result key for larger ones rather than inventing an assertion from the first false boolean.
+    if (!Object.keys(issues).some((k) => k !== 'ok' && !/^(errors|focusDrops|blockedWrites)/.test(k))) {
+      const { ok, ...observed } = row.result || {};
+      if (JSON.stringify(observed).length < 1200) item.observed = observed;
+      else item.resultFields = Object.keys(observed);
+    }
+  } else if (status === 'DONE') item.reason = 'no boolean result.ok';
+  else if (!completed) item.reason = error?.split('\n')[0] || status;
+  return item;
+}
+
+function previous(dir, data, prior) {
+  if (!data.kit || !data.engine) return;
+  let best;
+  function consider(s) {
+    if (s && s.kit === data.kit && s.engine === data.engine && s.device === data.device
+        && Date.parse(s.finishedAt) <= Date.parse(data.startedAt)
+        && (!best || Date.parse(s.finishedAt) > Date.parse(best.finishedAt))) best = s;
+  }
+  consider(prior);
+  const parent = path.resolve(dir, '../..');
+  let entries;
+  try { entries = fs.readdirSync(parent, { withFileTypes: true }); } catch { return best; }
+  for (const e of entries) {
+    if (!e.isDirectory()) continue;
+    const other = path.join(parent, e.name, 'run');
+    if (other !== dir) consider(readSummary(path.join(other, 'summary.json')));
+  }
+  return best;
+}
+
+// WHY: --plan can reorder or repeat the same filename, including repeats with identical CFG.
+function compare(before, steps) {
+  const probes = (row) => row.timing?.states?.map(({ state, buttons, entries, drops, blockedWrites, complete }) =>
+    ({ state, buttons, entries, drops, blockedWrites, complete }));
+  const unmatched = [...before.steps];
+  const changes = [];
+  for (const row of steps) {
+    const i = unmatched.findIndex((p) => p.step === row.step && isDeepStrictEqual(p.cfg ?? {}, row.cfg ?? {}));
+    if (i < 0) {
+      changes.push({ n: row.n, step: row.step, added: row.status });
+      continue;
+    }
+    const [old] = unmatched.splice(i, 1);
+    const a = old.result ?? {}, b = row.result ?? {};
+    const probeChanged = old.timing && row.timing && !isDeepStrictEqual(probes(old), probes(row));
+    if (old.status !== row.status || old.error !== row.error || probeChanged || !isDeepStrictEqual(old.result, row.result)) {
+      const fields = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => !isDeepStrictEqual(a[k], b[k]));
+      changes.push({ n: row.n, step: row.step, previousN: old.n, from: old.status, to: row.status, fields,
+        previousError: old.error, previousFindings: findings(a), previousProbes: probeChanged ? probes(old) : undefined });
+    }
+  }
+  for (const p of unmatched) changes.push({ previousN: p.n, step: p.step, removed: p.status });
+  return { round: before.round, finishedAt: before.finishedAt, setupError: before.setupError, changes };
+}
+
+function makeIndex(dir, data, { written = true, prior, logErrors, signal, fatal, exitCode } = {}) {
+  const { round, engine, device, startedAt, finishedAt, setupError, fingerprint, timing, setupTiming } = data;
+  const missing = [];
+  const index = { version: 1, round, engine, device, startedAt, finishedAt: finishedAt || null, exitCode,
+    complete: !!finishedAt && written && !signal && !setupError && !fatal && data.steps.length > 0,
+    signal, fatal, setupError, fingerprint, timing, setupTiming, summary: 'summary.json', missing };
+  if (!written) missing.push(index.summary);
+  if (setupError) index.setupShot = 'setup-FAIL.png';
+  if (data.storageState) index.storageState = path.relative(dir, data.storageState);
+  for (const f of ['console.log', index.setupShot, index.storageState, data.trace].filter(Boolean)) {
+    if (!isFile(path.resolve(dir, f))) missing.push(f);
+  }
+  if (data.trace) index.trace = data.trace;
+  if (!written && data.kit) {
+    for (const f of ['login.js', ...data.steps.map((s) => s.step)]) {
+      const script = path.join(data.kit, f);
+      if (!isFile(script)) missing.push(script);
+    }
+  }
+  if (!logErrors) {
+    const file = path.join(dir, 'console.log');
+    logErrors = isFile(file) ? fs.readFileSync(file, 'utf8').split(/\r?\n/).filter((s) => /^\[(error|pageerror)\]/.test(s)) : [];
+  }
+  const messages = Object.create(null);
+  for (const line of logErrors) messages[line] = (messages[line] || 0) + 1;
+  index.console = { file: 'console.log', errorCount: logErrors.length, messages };
+  const login = findings(data.login);
+  if (Object.keys(login).length) index.login = login;
+  index.steps = data.steps.map((row, i) => indexStep(dir, { n: i + 1, ...row }));
+  if (!index.steps.length) index.noSteps = true;
+  if (index.steps.some((s) => !s.completed)) index.complete = false;
+  const old = previous(dir, data, prior);
+  if (old) index.previous = compare(old, data.steps);
+  return index;
+}
+
+function selectFields(result, fields) {
+  if (fields === '*') return { result };
+  const values = Object.create(null);
+  const absent = [];
+  function pick(value, parts, name) {
+    if (!parts.length) { values[name] = value; return; }
+    const [part, ...rest] = parts;
+    const keys = part === '*' && value && typeof value === 'object' ? Object.keys(value) : [part];
+    for (const k of keys) {
+      const key = name ? `${name}.${k}` : k;
+      if (value != null && Object.hasOwn(value, k)) pick(value[k], rest, key);
+      else absent.push([key, ...rest].join('.'));
+    }
+  }
+  for (const f of fields.split(',')) pick(result, f.trim().split('.'), '');
+  return absent.length ? { values, absent } : { values };
+}
+
+function query(input) {
+  if (typeof input !== 'string') throw new Error('usage: --query <run dir|summary.json|index.json> [--steps 1,step-b.js] [--fields checks,rows.*.result]');
+  const dir = path.resolve(/\.json$/.test(input) ? path.dirname(input) : input);
+  const file = path.join(dir, 'index.json');
+  let index = isFile(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+  const data = index?.missing.includes('summary.json') ? null : readSummary(path.join(dir, 'summary.json'));
+  if (!index) {
+    if (!data) return { version: 1, complete: false, fatal: 'missing or invalid summary.json', missing: ['summary.json'], steps: [] };
+    index = makeIndex(dir, data);
+  } else {
+    // WHY: cleanup can remove evidence after a replay. Never remove a missing flag because an old file exists.
+    function recheck(item, files) {
+      for (const f of files.filter(Boolean)) {
+        if (!isFile(path.resolve(dir, f)) && !item.missing?.includes(f)) (item.missing ??= []).push(f);
+      }
+    }
+    recheck(index, [index.summary, index.console.file, index.storageState, index.setupShot, index.trace]);
+    for (const s of index.steps) recheck(s, [s.file, ...s.screenshots]);
+  }
+  if (arg('previous')) {
+    const before = readSummary(arg('previous'));
+    if (!before || !data) throw new Error('--previous needs two readable summary.json files');
+    index.previous = compare(before, data.steps);
+  }
+  const steps = arg('steps', 'all');
+  if (steps !== 'all') {
+    const names = String(steps).split(',').map((s) => s.trim());
+    const matches = (s, name) => [String(s.n), s.step, tagOf(s), s.file].includes(name);
+    const unknown = names.filter((name) => !index.steps.some((s) => matches(s, name)));
+    if (unknown.length) throw new Error(`unknown steps: ${unknown.join(', ')}`);
+    index.steps = index.steps.filter((s) => names.some((name) => matches(s, name)));
+    if (index.previous) index.previous.changes = index.previous.changes.filter((c) => index.steps.some((s) => c.n === s.n));
+  }
+  const fields = arg('fields');
+  if (fields) {
+    if (typeof fields !== 'string') throw new Error('expected --fields <path,...|*>');
+    for (const s of index.steps) {
+      let row = data?.steps.find((r) => r.n === s.n && r.step === s.step);
+      if (!row && !s.missing?.includes(s.file)) row = JSON.parse(fs.readFileSync(path.join(dir, s.file), 'utf8'));
+      Object.assign(s, selectFields(row?.result, fields));
+    }
+  }
+  return index;
+}

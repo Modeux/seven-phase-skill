@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import shutil
+import signal
 import struct
 import subprocess
 import tempfile
@@ -76,6 +77,267 @@ class KitCase(unittest.TestCase):
         return summary["steps"][0]
 
 
+class IndexContract(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = pathlib.Path(temp.name)
+        self.kit = self.root / "kit"
+        self.kit.mkdir()
+        self.run_dir = self.root / "r1" / "run"
+        self.run_dir.mkdir(parents=True)
+        self.summary = self.run_dir / "summary.json"
+        self.index = self.run_dir / "index.json"
+        self.command = ["node", str(RUN_KIT), "--kit", str(self.kit), "--round", "r1", "--repo", str(self.root)]
+
+    def query(self, *args):
+        p = subprocess.run(["node", str(RUN_KIT), "--query", str(self.run_dir), *args],
+                           text=True, capture_output=True, timeout=10)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)
+
+    def test_old_partial_evidence_nested_failures_and_missing_files_are_read_only(self):
+        result = {"ok": True, "checks": {"top": False, "unknown": None}, "actual": {"top": 0},
+                  "rows": [{"result": {"checks": {"saved": False}, "focusDrops": [{"button": "送出"}],
+                                       "blockedWritesOther": ["POST /save"]}}, {"error": "not measured"}],
+                  "errors": ["bad page"], "fails": ["assertion"], "problems": ["clipped"]}
+        self.summary.write_text(json.dumps({"round": "r1", "steps": [
+            {"n": 1, "step": "step-a.js", "status": "PASS", "seconds": 2.4, "result": result,
+             "screenshots": [str(self.root / "gone.png")]},
+            {"n": 2, "step": "step-b.js", "status": "ERROR", "error": "boom", "errorShot": str(self.run_dir / "error.png")},
+            {"n": 3, "step": "step-c.js", "status": "DONE"}]}))
+        (self.run_dir / "console.log").write_text("[error] a\n[error] a\n[pageerror] broke\n[warning] b\n")
+        before = {f: f.read_bytes() for f in self.run_dir.iterdir()}
+        idx = self.query()
+        self.assertEqual(before, {f: f.read_bytes() for f in self.run_dir.iterdir()})
+        self.assertEqual(idx["console"]["errorCount"], 3)
+        self.assertEqual(idx["console"]["messages"]["[error] a"], 2)
+        a, b, c = idx["steps"]
+        self.assertEqual(a["seconds"], 2.4)
+        self.assertEqual(a["status"], "PASS")
+        self.assertEqual(set(a["missing"]), {"01-step-a.json", "../../gone.png"})
+        self.assertIn("error.png", b["missing"])
+        self.assertFalse(b["completed"])
+        self.assertEqual(b["error"], "boom")
+        self.assertIn("no boolean", c["reason"])
+        f = a["findings"]
+        self.assertIs(f["checks.top"], False)
+        self.assertIsNone(f["checks.unknown"])
+        self.assertEqual(f["actual"]["top"], 0)
+        self.assertIs(f["rows.0.result.checks.saved"], False)
+        self.assertEqual(f["rows.1.error"], "not measured")
+        self.assertEqual(f["rows.0.result.focusDrops"], [{"button": "送出"}])
+        self.assertEqual(f["rows.0.result.blockedWritesOther"], ["POST /save"])
+        for key in ("errors", "fails", "problems"):
+            self.assertEqual(f[key], result[key])
+
+    def test_r17_queries_return_fields_without_220_character_truncation(self):
+        contrast = {"light": {"title": {"ratioPixels": 3.8}}, "dark": {"title": {"ratioPixels": 4.5}}}
+        layout = [{"width": 320, "result": {"fields": [{"inputToIdle": 10}]}}]
+        results = [
+            {"checks": {"bSent": True}, "prep": {"big": "x" * 300}, "db2": "off", "errors": []},
+            {"s1": {"controls": [1], "masterDescribedBy": None}, "out": contrast, "fails": ["contrast"]},
+            {"checks": {"visualOrder": False}, "ys": [12], "problems": [], "res": {"light": layout}},
+            {"seconds": 103, "plainDrops": 0, "blockedWrites": ["POST /td"], "idleLines": 7,
+             "prep": {"save": 200}, "focusDrops": [{"button": "登出", "crossed": "1280→1023"}]},
+            {"a": {"toastsAtA": [], "bannerRect": [2]}, "back": {"bannerRect": [1]}, "covered": ["bar"],
+             "errs": [], "rows": layout, "during": "pending"}]
+        self.summary.write_text(json.dumps({"round": "r1", "fingerprint": {"found": True}, "steps": [
+            {"n": i, "step": f"step-{i}.js", "status": "DONE", "result": r} for i, r in enumerate(results, 1)]}))
+        self.assertEqual([r["result"] for r in self.query("--steps", "1,step-2.js", "--fields", "*")["steps"]], results[:2])
+        fields = "checks,prep,db2,errors,s1.controls,s1.masterDescribedBy,out.*.*.ratioPixels,fails,ys,problems," \
+                 "res.light.*.result.fields.*.inputToIdle,seconds,plainDrops,blockedWrites,idleLines,focusDrops," \
+                 "a.toastsAtA,a.bannerRect,back.bannerRect,covered,errs,rows.*.width,rows.*.result,during"
+        idx = self.query("--fields", fields)
+        self.assertTrue(idx["fingerprint"]["found"])
+        a, b, c, d, e = (row["values"] for row in idx["steps"])
+        self.assertEqual(a, results[0])
+        self.assertEqual(b["out.dark.title.ratioPixels"], 4.5)
+        self.assertIsNone(b["s1.masterDescribedBy"])
+        self.assertEqual(c["res.light.0.result.fields.0.inputToIdle"], 10)
+        self.assertEqual(d, results[3])
+        self.assertEqual(e["rows.0.result"], layout[0]["result"])
+        self.assertEqual(e["back.bannerRect"], [1])
+        self.assertEqual(e["during"], "pending")
+        self.assertIn("prep", idx["steps"][-1]["absent"])
+
+    def test_missing_kit_files_and_invalid_plan_still_indexed(self):
+        p = self.replay("--steps", "step-a.js,step-b.js")
+        self.assertEqual(p.returncode, 2)
+        idx = self.query()
+        self.assertEqual([r["status"] for r in idx["steps"]], ["NOT_RUN", "NOT_RUN"])
+        for filename in ("login.js", "step-a.js", "step-b.js"):
+            self.assertIn(str(self.kit / filename), idx["missing"])
+        self.assertIn("summary.json", idx["missing"])
+        plan = self.root / "bad.json"
+        plan.write_text("{")
+        p = self.replay("--plan", str(plan))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("SyntaxError", self.query()["fatal"])
+
+    def replay(self, *args):
+        return subprocess.run([*self.command, *args], cwd=self.root, capture_output=True, text=True, timeout=15)
+
+    def fake_browser(self):
+        # WHY: the real browser cannot expose the exact wait, viewport and route call sequence, or a deterministic pending goto.
+        pw = self.root / "angular-workspace/node_modules/@playwright/test"
+        pw.mkdir(parents=True)
+        (self.kit / "login.js").write_text("async () => ({ok:true})")
+        (pw / "index.js").write_text("""
+          const fs = require('node:fs');
+          const calls = [];
+          const pause = () => new Promise(resolve => setTimeout(resolve, 3));
+          let guard;
+          const page = {
+            calls, on() {}, url: () => 'http://example.test/', viewportSize: () => ({width:1280,height:800}),
+            async route(p, g) { calls.push('guard'); guard = g; },
+            async unroute() { calls.push('unguard'); guard = null; },
+            async waitForLoadState(state, opts) { calls.push([state,opts.timeout]); await pause(); },
+            async goto(url, opts) { calls.push(opts.waitUntil); await pause(); },
+            locator: () => ({ evaluateAll: async () => ['one','two'], nth: () => ({focus: async () => calls.push('focus')}) }),
+            keyboard: { async press(key) {
+              calls.push(key);
+              guard({request: () => ({method: () => 'POST', url: () => 'http://example.test/save'}),
+                     abort: () => calls.push('abort')});
+              await pause();
+            }},
+            async evaluate(fn) { if (String(fn).includes('activeElement')) return 'BODY'; calls.push('settle'); },
+            async setViewportSize(v) { calls.push(v.width); await pause(); },
+            async screenshot(opts) { fs.writeFileSync(opts.path, 'shot'); await pause(); },
+          };
+          const context = {setDefaultTimeout(){}, setDefaultNavigationTimeout(){}, newPage: async () => page,
+                           storageState: async opts => fs.writeFileSync(opts.path, '{}')};
+          exports.chromium = {launch: async () => ({newContext: async () => context, close: async () => {},
+                                                   browserType: () => ({name: () => 'chromium'})})};
+        """)
+
+    def test_timing_preserves_the_probe_sequence_and_keeps_unreturned_evidence(self):
+        self.fake_browser()
+        (self.kit / "step-focus.js").write_text("""
+          async (page, walk) => {
+            await walk.focusProbe('open', async () => {
+              await walk.go('http://example.test/', {reload:true});
+              await walk.shot('open');
+            }, [840]);
+            return {ok:true, calls:page.calls};
+          }""")
+        p = self.replay()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        summary = json.loads(self.summary.read_text())
+        row = summary["steps"][0]
+        one = [["networkidle", 5000], "domcontentloaded", "focus"]
+        self.assertEqual(row["result"]["calls"], ["guard"] + (one + ["Enter", "abort", "settle"] +
+                         one + [839, "settle", 1280, "settle"]) * 2 + ["unguard"])
+        timing = row["timing"]
+        self.assertEqual(timing, json.loads((self.run_dir / "01-step-focus.json").read_text())["timing"])
+        self.assertEqual(timing, self.query()["steps"][0]["timing"])
+        self.assertEqual(summary["timing"], self.query()["timing"])
+        self.assertGreater(summary["timing"]["focusMs"], 0)
+        state, = timing["states"]
+        self.assertEqual((state["state"], state["buttons"], state["entries"], state["reentries"]), ("open", 2, 4, 3))
+        self.assertTrue(state["complete"])
+        for key in ("networkIdleMs", "reloadMs", "keyMs", "viewportMs", "screenshotMs", "enterMs"):
+            self.assertGreater(state[key], 0, key)
+            self.assertEqual(timing[key], state[key])
+        self.assertEqual(state["blockedWrites"], ["POST /save"])
+        self.assertEqual(len(state["drops"]), 4)
+
+    def test_timeout_and_unjudged_steps_do_not_change_exit_or_stdout(self):
+        self.fake_browser()
+        (self.kit / "step-a.js").write_text("""async (page, walk) => {
+          await walk.focusProbe('stalled', () => new Promise(() => {}));
+        }""")
+        (self.kit / "step-b.js").write_text("async () => ({x:1})")
+        p = self.replay("--step-timeout", "0.1")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertRegex(p.stdout, r'DONE  02-step-b [0-9.]+s shots=0 \{"x":1\}')
+        self.assertTrue(p.stdout.endswith("rerun: --steps step-a.js\n"))
+        a, b = self.query()["steps"]
+        self.assertIn("timeout 0.1s", a["error"])
+        self.assertIn("01-step-a-ERROR.png", a["screenshots"])
+        state, = a["timing"]["states"]
+        self.assertFalse(state["complete"])
+        self.assertGreater(state["enterMs"], 0)
+        self.assertIsNone(state["buttons"])
+        self.assertEqual(b["timing"]["states"], [])
+        self.assertEqual(b["status"], "DONE")
+
+    def test_sigterm_keeps_completed_interrupted_and_unstarted_steps_despite_old_summary(self):
+        self.fake_browser()
+        for name in "abc":
+            (self.kit / f"step-{name}.js").write_text("async () => ({ok:true})")
+        self.assertEqual(self.replay().returncode, 0)
+        (self.kit / "step-b.js").write_text("""async (page, walk) => {
+          await walk.shot('before-term');
+          process.kill(process.pid, 'SIGTERM');
+          await new Promise(() => {});
+        }""")
+        p = self.replay("--step-timeout", "3")
+        self.assertEqual(p.returncode, -signal.SIGTERM, p.stderr)
+        idx = self.query("--fields", "*")
+        self.assertFalse(idx["complete"])
+        self.assertEqual(idx["signal"], {"name": "SIGTERM", "step": 2})
+        self.assertIn("summary.json", idx["missing"])
+        a, b, c = idx["steps"]
+        self.assertEqual([a["status"], b["status"], c["status"]], ["PASS", "INTERRUPTED", "NOT_RUN"])
+        self.assertEqual(a["result"], {"ok": True})
+        self.assertNotIn("result", c)
+        self.assertIn("../before-term.png", b["screenshots"])
+        self.assertIn(b["file"], b["missing"])
+
+    def test_previous_same_round_matches_repeated_step_by_cfg_and_occurrence(self):
+        self.fake_browser()
+        js = self.kit / "step-a.js"
+        js.write_text("async () => ({ok:false,checks:{saved:false}})")
+        plan = self.root / "plan.json"
+
+        def replay_plan(nums):
+            plan.write_text(json.dumps([{"step": js.name, "cfg": {"i": n}} for n in nums]))
+            return self.replay("--plan", str(plan))
+
+        self.assertEqual(replay_plan([1, 2, 1]).returncode, 1)
+        self.assertNotIn("previous", self.query())
+        js.write_text("async () => ({ok:true,checks:{saved:true}})")
+        self.assertEqual(replay_plan([2, 1, 1]).returncode, 0)
+        changes = self.query()["previous"]["changes"]
+        self.assertEqual([c["previousN"] for c in changes], [2, 1, 3])
+        self.assertEqual(changes[0]["from"], "FAIL")
+        self.assertEqual(changes[0]["to"], "PASS")
+        self.assertIs(changes[0]["previousFindings"]["checks.saved"], False)
+
+    def test_previous_ignores_future_and_other_engine_and_can_be_pinned_for_full_replays(self):
+        for name, minute, engine in [("r0", 1, "chromium"), ("probe", 2, "chromium"), ("other", 3, "webkit"),
+                                     ("r1", 4, "chromium"), ("later", 5, "chromium")]:
+            dest = self.root / name / "run"
+            dest.mkdir(parents=True, exist_ok=True)
+            row = {"n": 1, "step": "step-a.js", "status": "PASS", "result": {"ok": True, "delta": minute}}
+            (dest / "summary.json").write_text(json.dumps({
+                "round": name, "kit": str(self.kit), "engine": engine, "steps": [row],
+                "startedAt": f"2026-12-18T10:0{minute}:01Z", "finishedAt": f"2026-12-18T10:0{minute}:02Z"}))
+        self.assertEqual(self.query()["previous"]["round"], "probe")
+        old = self.query("--previous", str(self.root / "r0/run/summary.json"))["previous"]
+        self.assertEqual(old["round"], "r0")
+        self.assertEqual(old["changes"][0]["fields"], ["delta"])
+
+    def test_setup_failure_does_not_reuse_old_evidence_or_hide_unrun_steps(self):
+        self.fake_browser()
+        (self.kit / "step-a.js").write_text("async () => ({ok:true})")
+        self.assertEqual(self.replay().returncode, 0)
+        (self.kit / "login.js").write_text("async () => { throw new Error('login rejected'); }")
+        p = self.replay()
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("SETUP FAILED: Error: login rejected", p.stdout)
+        self.assertEqual(json.loads(self.summary.read_text())["steps"], [])
+        idx = self.query("--fields", "*")
+        self.assertIn("login rejected", idx["setupError"])
+        self.assertFalse(idx["complete"])
+        self.assertGreater(idx["setupTiming"]["screenshotMs"], 0)
+        self.assertNotIn("result", idx["steps"][0])
+        self.assertIn("01-step-a.json", idx["steps"][0]["missing"])
+        (self.run_dir / idx["setupShot"]).unlink()
+        self.assertIn("setup-FAIL.png", self.query()["missing"])
+
+
 class StepContract(KitCase):
     def test_step_written_before_the_library_keeps_the_long_default_timeout(self):
         # A live kit with a soft wait would flip results silently if the runner shortened its waits.
@@ -129,6 +391,11 @@ class StepContract(KitCase):
         self.assertEqual(p.returncode, 2)
         self.assertEqual(summary["steps"], [])
         self.assertIn("#not-this-change", summary["setupError"])
+        idx = json.loads((self.tmp / "r1/run/index.json").read_text())
+        self.assertEqual(idx["setupError"], summary["setupError"])
+        self.assertEqual(idx["steps"][0]["status"], "NOT_RUN")
+        self.assertEqual(idx["setupShot"], "setup-FAIL.png")
+        self.assertGreater(idx["setupTiming"]["screenshotMs"], 0)
 
     def test_fingerprint_painted_after_login_returns_is_waited_for(self):
         # An app paints after login.js returns; a one-shot count() failed the right tree with exit 2 (history 11-27).
@@ -146,6 +413,7 @@ class StepContract(KitCase):
         p, _ = self.run_kit("--device", "Nokia 3310")
         self.assertEqual(p.returncode, 2)
         self.assertIn("Nokia 3310", p.stderr + p.stdout)
+        self.assertIn("Nokia 3310", json.loads((self.tmp / "r1/run/index.json").read_text())["fatal"])
 
     def test_device_brings_touch_and_its_viewport(self):
         self.step("step-d.js", """async (page) => ({
@@ -188,6 +456,12 @@ class Measurements(KitCase):
         self.assertIn(("wide only", True), by)
         self.assertFalse([d for d in got["drops"] if d["button"] == "stays"], got["drops"])
         self.assertEqual([d["crossed"] for d in got["drops"] if d["button"] == "wide only"], ["1280→839"])
+        row = json.loads((self.tmp / "r1/run/index.json").read_text())["steps"][0]
+        state, = row["timing"]["states"]
+        self.assertEqual(state["drops"], got["drops"])
+        self.assertEqual((state["buttons"], state["entries"], state["reentries"]), (3, 6, 5))
+        self.assertGreater(state["keyMs"], 0)
+        self.assertGreater(state["viewportMs"], 0)
 
     def test_focus_probe_defaults_to_the_configured_breakpoints(self):
         # A step that forgets the argument must not silently skip the viewport-crossing check.
@@ -264,6 +538,7 @@ class Measurements(KitCase):
         self.assertEqual(width(row["result"]["el"]), 100)
         self.assertEqual(width(row["result"]["view"]), 1280)
         self.assertEqual(sorted(pathlib.Path(s).name for s in row["screenshots"]), ["el.png", "view.png"])
+        self.assertGreater(row["timing"]["screenshotMs"], 0)
 
     def test_sql_goes_to_the_configured_container_and_database(self):
         # The walk database is separate on purpose; a helper that hits the shared dev DB reads the wrong rows.
@@ -336,6 +611,9 @@ class AgainstAnApp(KitCase):
         self.step("step-b.js", "async (page, walk) => { await walk.go('/room/a', '#ready'); return { ok: true }; }")
         p, summary = self.run_kit()
         self.assertEqual([s["status"] for s in summary["steps"]], ["PASS", "PASS"], p.stdout + p.stderr)
+        for row in summary["steps"]:
+            self.assertGreater(row["timing"]["reloadMs"], 0)
+            self.assertGreater(row["timing"]["networkIdleMs"], 0)
 
     def test_failed_sign_in_is_an_error_not_an_anonymous_walk(self):
         self.step("step-a.js", "async (page, walk) => { await walk.signIn('x@example.test'); return { ok: true }; }")
