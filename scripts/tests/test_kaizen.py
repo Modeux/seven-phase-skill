@@ -13,6 +13,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import kaizen  # noqa: E402
 
 REPO = "/Users/x/app/.claude/worktrees/chat/"
+SCRATCH = "/private/tmp/claude-501/s/083633649725/scratchpad/x.py"
 
 
 def bash(cmd):
@@ -91,8 +92,43 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(again("/r/backend-golang/a.go", "   500\tanother part"), 0)
         self.assertEqual(again("/r/backend-golang/b.go", "     1\tfoo"), 0)
 
+    @classmethod
+    def look(cls, sec, path):
+        return cls.rec("assistant", sec, [{"type": "tool_use", "id": str(sec), "name": "Read", "input": {"file_path": path}}])
+
+    def test_folders_every_task_shares_are_not_tasks(self):
+        for path in (SCRATCH, "/r/tmp/progress/timebook/runs.csv", "/r/tmp/review-input/plan-appendix/a.md", "/r/tmp/review-input-r2/plan-appendix/a.md"):
+            with self.subTest(path):
+                segs, *_ = kaizen.scan([self.rec("user", 0, "go"), self.look(5, "/r/tmp/slug/impl/a.md"), self.look(10, path)], False)
+                self.assertEqual([task for *_, task in segs], [("slug", "impl")] * 2)
+
+
+class StageTest(unittest.TestCase):
+    def test_whoever_fixes_a_review_finding_is_not_reviewing(self):
+        self.assertEqual([kaizen.stage("REVIEW", role) for role in ("tdd-guide", "lane-reviewer", "doc-slice")], ["5 寫程式", "6 審查", "6 審查"])
+
+
+class CollectTest(unittest.TestCase):
+    def test_an_agent_that_names_no_task_belongs_to_what_its_parent_was_on_when_it_started(self):
+        with tempfile.TemporaryDirectory() as d:
+            sub = pathlib.Path(d) / "s1" / "subagents"
+            sub.mkdir(parents=True)
+            main = [ScanTest.rec("user", 0, "go"), ScanTest.look(5, "/r/tmp/slug/judge/key.json"), ScanTest.look(60, "/r/tmp/later/impl/a.md")]
+            (pathlib.Path(d) / "s1.jsonl").write_text("\n".join(main), encoding="utf-8")
+            (sub / "agent-a1.jsonl").write_text("\n".join([ScanTest.rec("user", 10, "score " + SCRATCH), ScanTest.look(20, SCRATCH)]), encoding="utf-8")
+            (sub / "agent-a1.meta.json").write_text('{"agentType": "blind-judge"}', encoding="utf-8")
+            runs, tasks = kaizen.collect(0, [pathlib.Path(d)])
+        self.assertEqual([(r["run"], r["task"], r["stage"]) for r in runs if r["role"] != "main"], [("a1", "slug", "1-3 研究討論")])
+        self.assertEqual({t["task"]: t["agents"] for t in tasks}, {"slug": 1, "later": 0})
+
 
 class KeepTest(unittest.TestCase):
+    def test_old_rows_filed_under_a_folder_that_is_no_task_are_dropped(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / "tasks.csv"
+            p.write_text("task,start,h\nclaude-501,2026-11-16,36.1\nprogress,2026-12-16,0.1\nits-records-are-gone,2026-11-20,5.0\n", encoding="utf-8")
+            self.assertEqual([r["task"] for r in kaizen.keep(p, [], "task", "h")], ["its-records-are-gone"])
+
     def test_a_row_whose_records_are_gone_keeps_the_larger_measurement(self):
         with tempfile.TemporaryDirectory() as d:
             p = pathlib.Path(d) / "tasks.csv"

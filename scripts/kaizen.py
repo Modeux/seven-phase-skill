@@ -37,7 +37,10 @@ ROLES = {"main": "主對話", "tdd-guide": "寫程式的", "doc-slice": "寫文�
 GAP = 600  # a silence longer than this is nobody working (owner away, laptop closed), unless a tool was running
 AWAY = 14 * 3600  # a longer wait is the next day's work, not an answer being waited for
 
-TASK = re.compile(r"tmp/([a-z0-9][a-z0-9-]+)/([A-Za-z0-9_-]+)/|PRPs/plans/([a-z0-9-]+)/([A-Za-z-]+)")
+# WHY: folders every task shares — /private/tmp/claude-<uid>/ is the harness's scratch folder, tmp/progress/ the board and this ledger,
+# tmp/review-input/ what reviewers are handed. Read as tasks they took the time away from the task being worked on, so it looked faster than it was.
+NOT_A_TASK = r"(?:claude-\d+|progress|review-input(?:-r\d+)?)"
+TASK = re.compile(rf"tmp/(?!{NOT_A_TASK}/)([a-z0-9][a-z0-9-]+)/([A-Za-z0-9_-]+)/|PRPs/plans/([a-z0-9-]+)/([A-Za-z-]+)")
 TEST_FILE = re.compile(r"_test\.go|\.spec\.ts|/test_[^/ ]*\.py|_test\.py|testdata/|\.test\.mjs|conftest")
 RUN_TEST = re.compile(r"gate\.py|recv\.py|mutate\.py|ng (test|build|lint)|go (test|build|vet)|just (test|lint|sqlc|migrate)|pytest|golangci"
                       r"|tsc\b|audit-pgx|check-[a-z0-9-]+\.mjs")
@@ -114,7 +117,8 @@ def stage(folder, role):
         return "7 收斂與修"
     if re.search(r"plan-review|planreview|plan-ext", d):
         return "4 計畫"
-    if re.search(r"review|ext\b|lane", d) or re.search(r"reviewer|analyzer|hunter|a11y", role) and "ui-lane" not in role:
+    # WHY the tdd exception: one agent that plans, builds and fixes reads REVIEW.md too, and its hours would move to the reviewers
+    if re.search(r"review|ext\b|lane", d) and not role.startswith("tdd") or re.search(r"reviewer|analyzer|hunter|a11y", role) and "ui-lane" not in role:
         return "6 審查"
     if re.search(r"impl|gate|walk|slice|sync|redo", d) or role.startswith(("tdd", "ui-lane")):
         return "5 寫程式"
@@ -256,13 +260,25 @@ def clock(segs):
     return out
 
 
+def working_on(segs, t):
+    """The (task, folder) a main session was on at moment t: of the last step that had ended, as one still open already names the next thing."""
+    return next((c for _, y, _, c in reversed(segs) if y <= t and c[0]), ("", ""))
+
+
 def collect(since, dirs):
     runs, acts, waits, spent, count = [], collections.defaultdict(list), collections.defaultdict(list), collections.Counter(), collections.Counter()
-    busy, seen = collections.defaultdict(list), collections.defaultdict(set)
+    busy, seen, mains = collections.defaultdict(list), collections.defaultdict(set), {}
+    for d in dirs:
+        for f in glob.glob(str(d) + "/*.jsonl"):
+            if os.path.getmtime(f) >= since:
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    mains[os.path.basename(f)[:-6]] = scan(fh, False)[:2]
     # oldest first: a line is read again only if an agent that started earlier already had it
     for a in sorted((a for d in dirs for a in agent_files(d) if os.path.getmtime(a.path) >= since), key=lambda a: began(a.path)):
         with open(a.path, encoding="utf-8", errors="replace") as fh:
             segs, _, (task, folder), reads, first = scan(fh, True)
+        if segs and not task:  # a blind judge or a web lookup is told nothing about the task: only its parent knows
+            task, folder = working_on(mains.get(a.session, ([], []))[0], segs[0][0])
         if not segs or not task:
             continue
         role = a.meta.get("agentType") or "?"
@@ -279,35 +295,30 @@ def collect(since, dirs):
         runs.append({"run": a.agent_id, "start": stamp(segs[0][0]), "task": task, "stage": st, "role": role, "minutes": round(length(merge([(x, y) for x, y, _, _ in segs])) / 60, 1),
                      "usd": round(usd, 2), "first_edit_min": round((first - segs[0][0]) / 60, 1) if first else "", "read_kchars": round(sum(reads.values()) / 1e3),
                      "reread_kchars": round(again / 1e3), **{k: round(by[k] / 60, 1) for k in METHODS}})
-    for d in dirs:
-        for f in glob.glob(str(d) + "/*.jsonl"):
-            if os.path.getmtime(f) < since:
+    for sid, (segs, owner) in mains.items():
+        by = collections.defaultdict(collections.Counter)
+        for x, y, k, (task, folder) in segs:
+            if not task:
                 continue
-            with open(f, encoding="utf-8", errors="replace") as fh:
-                segs, owner, _, _, _ = scan(fh, False)
-            sid, by = os.path.basename(f)[:-6], collections.defaultdict(collections.Counter)
-            for x, y, k, (task, folder) in segs:
-                if not task:
-                    continue
-                if k == ASK:
-                    waits[task].append((x, y))
-                    continue
-                st = stage(folder, "main")
-                by[task, st][k] += y - x
-                acts[task].append((x, y, st, k, False))
-            # a turn ended, nothing of this session was running, and the next thing is the owner speaking: that was a wait for the owner
-            ends = sorted(y for _, y, _, _ in segs)
-            for o in owner:
-                i = bisect.bisect_left(ends, o) - 1
-                if i < 0:
-                    continue
-                a0 = max([ends[i]] + [min(e, o) for s0, e in busy.get(sid, []) if s0 < o and e > ends[i]])
-                task = next((c[0] for _, y, _, c in reversed(segs) if y <= ends[i] and c[0]), "")
-                if task and o - a0 > 5:
-                    waits[task].append((a0, o))
-            for (task, st), c in by.items():
-                runs.append({"run": f"{sid}:{task}:{st[:3]}", "start": stamp(segs[0][0]), "task": task, "stage": st, "role": "main", "minutes": round(sum(c.values()) / 60, 1), "usd": "",
-                             "first_edit_min": "", "read_kchars": "", "reread_kchars": "", **{k: round(c[k] / 60, 1) for k in METHODS}})
+            if k == ASK:
+                waits[task].append((x, y))
+                continue
+            st = stage(folder, "main")
+            by[task, st][k] += y - x
+            acts[task].append((x, y, st, k, False))
+        # a turn ended, nothing of this session was running, and the next thing is the owner speaking: that was a wait for the owner
+        ends = sorted(y for _, y, _, _ in segs)
+        for o in owner:
+            i = bisect.bisect_left(ends, o) - 1
+            if i < 0:
+                continue
+            a0 = max([ends[i]] + [min(e, o) for s0, e in busy.get(sid, []) if s0 < o and e > ends[i]])
+            task = next((c[0] for _, y, _, c in reversed(segs) if y <= ends[i] and c[0]), "")
+            if task and o - a0 > 5:
+                waits[task].append((a0, o))
+        for (task, st), c in by.items():
+            runs.append({"run": f"{sid}:{task}:{st[:3]}", "start": stamp(segs[0][0]), "task": task, "stage": st, "role": "main", "minutes": round(sum(c.values()) / 60, 1), "usd": "",
+                         "first_edit_min": "", "read_kchars": "", "reread_kchars": "", **{k: round(c[k] / 60, 1) for k in METHODS}})
     tasks = []
     for task, segs in acts.items():
         c, act = clock(segs), merge([(a, b) for a, b, _, _, _ in segs])
@@ -329,7 +340,8 @@ def keep(path, rows, key, size):
     old = {}
     if path.exists():
         with path.open(newline="", encoding="utf-8") as fh:
-            old = {r[key]: r for r in csv.DictReader(fh)}
+            # WHY: rows written before a folder was ruled out would win for ever, because the larger measurement survives
+            old = {r[key]: r for r in csv.DictReader(fh) if not re.fullmatch(NOT_A_TASK, r["task"])}
     for r in rows:
         if r[key] not in old or float(r[size] or 0) >= float(old[r[key]].get(size) or 0):
             old[r[key]] = {k: str(v) for k, v in r.items()}
