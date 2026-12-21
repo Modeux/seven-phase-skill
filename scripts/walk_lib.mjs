@@ -586,6 +586,46 @@ function makeWalk(page, { roundDir, cfg, errors, actionTimeoutMs = DEFAULT_ACTIO
       }, describe.toString());
     },
 
+    // What a floating layer (toast, strip, bottom card) sits on: every visible control outside it whose box meets
+    // it, tried at the middle of the overlap and at the control's own centre. `covered` holds the ones where the
+    // click reaches the layer instead; `checked` is how many controls met the layer at all.
+    // WHY: hit(target) answers only for the control the caller names, and nobody names the bottom nav when the
+    // change is a strip: referral's resident strip covered 我的／会员 and the 首购优惠 card's ✕ at 641–840 px.
+    async covers(target) {
+      const handle = await locate(target).first().elementHandle();
+      return handle.evaluate((layer, src) => {
+        // eslint-disable-next-line no-new-func
+        const name = new Function(`return (${src});`)();
+        const lr = layer.getBoundingClientRect();
+        const sel = 'a[href], button, input, select, textarea, summary, [role="button"], [role="link"], [role="tab"], '
+          + '[role="menuitem"], [role="checkbox"], [role="switch"], [tabindex]:not([tabindex="-1"])';
+        const inLayer = (node) => !!node && (node === layer || layer.contains(node));
+        const covered = [];
+        let checked = 0;
+        for (const el of document.querySelectorAll(sel)) {
+          if (inLayer(el) || el.contains(layer)) continue;
+          const r = el.getBoundingClientRect();
+          if (!r.width || !r.height || getComputedStyle(el).visibility === 'hidden') continue;
+          const left = Math.max(r.left, lr.left);
+          const right = Math.min(r.right, lr.right);
+          const top = Math.max(r.top, lr.top);
+          const bottom = Math.min(r.bottom, lr.bottom);
+          if (right <= left || bottom <= top) continue;
+          checked += 1;
+          const points = [[(left + right) / 2, (top + bottom) / 2], [r.left + r.width / 2, r.top + r.height / 2]];
+          const at = points.find(([x, y]) => inLayer(document.elementFromPoint(x, y)));
+          if (at) covered.push({ el: name(el), point: at.map(Math.round) });
+        }
+        const round1 = (v) => Math.round(v * 10) / 10;
+        return {
+          layer: name(layer),
+          rect: { x: round1(lr.x), y: round1(lr.y), w: round1(lr.width), h: round1(lr.height) },
+          checked,
+          covered,
+        };
+      }, describe.toString());
+    },
+
     // Presses Enter on every visible button in a state and reports each one whose activation drops focus to <body>;
     // then, per breakpoint, leaves focus on it and crosses that width. A `navigated` or `crossed` row is judged
     // separately in the report (walk-kit.md). `enter` brings the page back to the state and runs before every press.

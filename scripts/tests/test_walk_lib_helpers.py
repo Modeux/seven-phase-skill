@@ -885,5 +885,47 @@ class FocusProbeWriteGuard(AppCase):
         self.assertEqual(NetApp.posts, ["/write"])
 
 
+def strip_page(strip_style="", nav_style=""):
+    # A bottom nav of three 100px buttons and a strip over the left 150px of it, like a toast over the tab bar.
+    return json.dumps(
+        '<!doctype html><body style="margin:0;height:600px">'
+        '<button id="top" style="position:absolute;left:0;top:0;width:100px;height:40px">top</button>'
+        f'<nav style="position:fixed;left:0;bottom:0;height:60px;z-index:1;{nav_style}">'
+        '<button id="n1" style="position:absolute;left:0;top:0;width:100px;height:60px">n1</button>'
+        '<button id="n2" style="position:absolute;left:100px;top:0;width:100px;height:60px">n2</button>'
+        '<button id="n3" style="position:absolute;left:200px;top:0;width:100px;height:60px">n3</button></nav>'
+        f'<div id="strip" style="position:fixed;left:0;bottom:10px;width:150px;height:40px;z-index:5;background:#fff;{strip_style}">'
+        '<button id="close" style="width:20px;height:20px">x</button></div></body>')
+
+
+class Covers(AppCase):
+    def covers(self, page_src):
+        return self.walk(f"""
+          await page.setContent({page_src});
+          return {{ ok: true, c: await walk.covers('#strip') }};
+        """)["c"]
+
+    def test_lists_the_controls_under_the_layer_and_not_its_own_or_the_clear_ones(self):
+        got = self.covers(strip_page())
+        self.assertEqual(got["layer"], "div#strip")
+        # The viewport is 800 high: the strip runs from 750 to 790, the nav from 740 to 800.
+        self.assertEqual(got["rect"], {"x": 0, "y": 750, "w": 150, "h": 40})
+        self.assertEqual([c["el"] for c in got["covered"]], ["button#n1", "button#n2"])
+        # n2 is under the strip only from 100 to 150: the point tried is the middle of that overlap.
+        self.assertEqual(got["covered"][1]["point"], [125, 770])
+        self.assertEqual(got["checked"], 2)
+
+    def test_a_control_drawn_above_the_layer_is_not_covered(self):
+        # Geometry alone would list n1 and n2: the answer has to come from what a click reaches.
+        got = self.covers(strip_page(nav_style="z-index:9"))
+        self.assertEqual(got["covered"], [])
+        self.assertEqual(got["checked"], 2)
+
+    def test_a_layer_that_lets_clicks_through_covers_nothing(self):
+        got = self.covers(strip_page(strip_style="pointer-events:none"))
+        self.assertEqual(got["covered"], [])
+        self.assertEqual(got["checked"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()
