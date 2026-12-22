@@ -2,7 +2,7 @@
 name: planner
 description: Implementation-plan drafter at fixed xhigh effort for complex features and refactors; read-only.
 tools: Read, Grep, Glob
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: xhigh
 maxTurns: 180
 ---

@@ -2,7 +2,7 @@
 name: database-reviewer
 description: PostgreSQL reviewer at fixed xhigh effort for migrations, queries, and schema changes: performance, design, security.
 tools: Read, Grep, Glob, Bash
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: xhigh
 maxTurns: 180
 ---

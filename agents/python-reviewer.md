@@ -2,7 +2,7 @@
 name: python-reviewer
 description: Python reviewer for changed ai-service code at fixed high effort: PEP 8, typing, Pythonic idioms, security, async. Reports findings only.
 tools: Read, Grep, Glob, Bash
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 maxTurns: 180
 ---

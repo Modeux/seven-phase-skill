@@ -2,7 +2,7 @@
 name: lane-reviewer
 description: Focus-area review lane at fixed xhigh effort — spec fidelity with case walk-through, impact radius across callers, timing and ordering, or cost, as named in the brief. For UI/UX in a real browser use ui-lane-reviewer. Replaces general-purpose for review lanes so effort no longer follows the parent session. Not a substitute for the language/domain reviewers (go-/typescript-/python-/security-reviewer, silent-failure-hunter, pr-test-analyzer, comment-analyzer).
 tools: Read, Write, Bash, Grep, Glob
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: xhigh
 maxTurns: 250
 ---

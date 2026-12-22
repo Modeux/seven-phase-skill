@@ -2,7 +2,7 @@
 name: doc-slice
 description: Documentation slice at fixed high effort — CLAUDE.md sections, SPEC/PLAN revisions, openapi descriptions, and comment text, each sentence checked against the code before it is written. Replaces general-purpose for doc slices. For codemap or README generation use doc-updater.
 tools: Read, Write, Edit, Bash, Grep, Glob
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 maxTurns: 200
 ---

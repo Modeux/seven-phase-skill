@@ -2,7 +2,7 @@
 name: typescript-reviewer
 description: TypeScript reviewer for changed frontend code at fixed high effort: type safety, async correctness, security, idiomatic patterns. Reports findings only.
 tools: Read, Grep, Glob, Bash
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 maxTurns: 180
 ---

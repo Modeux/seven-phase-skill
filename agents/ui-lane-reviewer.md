@@ -1,7 +1,7 @@
 ---
 name: ui-lane-reviewer
 description: UI/UX review lane and real-browser walk-through at fixed xhigh effort — renders the change in a real browser, measures and screenshots as evidence, and runs the end-of-phase walk-through the brief scripts. Brings its own Playwright browser server.
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: xhigh
 maxTurns: 250
 # WHY: allowlist instead of inheriting every tool — inheriting put ~97k tokens of tool definitions in every

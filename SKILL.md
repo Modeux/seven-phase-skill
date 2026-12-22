@@ -12,13 +12,13 @@ owner 是產品負責人不是工程師。這套流程把方向控制權與 toke
 - **禁 git commit／push**，直到 owner 明說（owner 要在進歷史之前看過整包結果）。commit 形狀＝兩個：`feat(x): ...`（程式碼＋CLAUDE.md／`.claude/rules/`＋契約）與 `docs(prps): <slug> 七階段記錄`（任務目錄；拉動任務加「（拉動：關 N 條重要）」，見「排序與拉動」）。工作樹常有別人／別任務的已暫存改動：**一律 `git commit --only -F <msg> -- <明確路徑>`**（新檔先 `git add` 那幾個路徑），絕不用裸 `git commit` 或 `git add -A`。push 前 `git fetch` 並確認 ahead-only。
 - **prod**：**任何 prod 查詢（DB、Langfuse 等量測 API）都先用 AskUserQuestion 問 owner**，附確切查詢、它要回答什麼、答案會怎麼改變決定；只看聚合數字也一樣要問（owner 09-28 定）。核准後由主 session 跑，subagent 一律禁打。DB 只下 SELECT；Langfuse 額度與 prod 警報輪詢器共用。不讀使用者對話內容、不印任何金鑰。
 - **不開 fast mode**（owner 11-06：「我會破產」）：單價 2 倍、走 usage credits；要快從少回合與工具下手。
-- **subagent 一律 opus-5.5，effort 只能由 agent frontmatter 決定**（`~/.claude/agents/*.md` 的 `model:`／`effort:`；prompt 寫 effort 是安慰劑；Agent 工具的 `model` 參數勿傳）。分級名單在「模型與 agent」。
+- **subagent 一律 opus-5.6，effort 只能由 agent frontmatter 決定**（`~/.claude/agents/*.md` 的 `model:`／`effort:`；prompt 寫 effort 是安慰劑；Agent 工具的 `model` 參數勿傳）。分級名單在「模型與 agent」。
   - **唯一例外：graphify 語意抽取**派 quick-task 時傳 `model: "sonnet"`（Sonnet 5.5 high），或改走 agy `gemini-4-hydrogen --effort high` 細切；不用 Haiku。配方與量測在 repo `docs/graphify.md`。
 - **graphify 只准查詢**，改完 docs／sql／openapi 只提醒圖過期，沒 owner 指示不跑 `--update`。
 - **交付前跑 `scripts/cleanup.py --slug <slug> --apply`，`left=0` 才回報**（程序、走查 DB、樹、測試容器；`phases/7-converge.md` §5）。
 
 ## 開工第一步
-1. **問模型**：新任務開工前用 AskUserQuestion 問 owner 要不要 `/model` 切到 fable（或當時更強的模型）當主 session，**問句附成本與判準**：fable 輸入／輸出單價約 opus-5.5 的 2.5 倍，主 session 的輸出大半是思考，換模型會直接放大這筆；官方說 fable 適合目標模糊、找根因、架構決策、長時間自主工作，範圍明確的實作與收斂用 opus-5.5。推薦項依任務類型給。owner 選維持就用當前模型（預設 opus-5.5），**中途不切換**（換模型的下一回合整段重讀、沒有快取）。續接既有任務不必再問。
+1. **問模型**：新任務開工前用 AskUserQuestion 問 owner 要不要 `/model` 切到 fable（或當時更強的模型）當主 session，**問句附成本與判準**：fable-5.2 輸入／輸出單價是 opus-5.6 的 2 倍（$8／$40 對 $4／$20），主 session 的輸出大半是思考，換模型會直接放大這筆；官方說 fable 適合目標模糊、找根因、架構決策、長時間自主工作，範圍明確的實作與收斂用 opus-5.6。推薦項依任務類型給。owner 選維持就用當前模型（預設 opus-5.6），**中途不切換**（換模型的下一回合整段重讀、沒有快取）。續接既有任務不必再問。
    - 同一則 AskUserQuestion 第二題問**分流**（精簡路／完整七階段，推薦項第一＋一句理由，判準見「分流」）。回報的行為 bug 這題改到診斷完才問；符合止血條件時連模型也不問、沿用當前模型（`phases/bug.md`）。
 2. 找現況：`.claude/PRPs/plans/<slug>/PROGRESS.md` 存在就讀它開頭的分流、階段表與「下一步」，從那裡接。看板印了「拉動」或「先驗收」就先照「全程規則」的「排序與拉動」，再開新任務。不知道是哪個任務、或 owner 問「進度」：看 SessionStart 注入的進度看板，沒有就跑 `scripts/board.py`。
 3. 讀當前階段的檔案：`phases/<n>-*.md`；精簡路讀 `phases/lean.md`；回報的行為 bug 讀 `phases/bug.md`（只讀當前這一份，別一次全讀）。
@@ -113,9 +113,9 @@ commit／push、prod 查詢、fast mode、subagent 模型、graphify 的禁令�
   - **xhigh（要判斷）**：planner、database-reviewer、security-reviewer、pr-test-analyzer、a11y-architect、`lane-reviewer`（關注面 lane）、`ui-lane-reviewer`（真瀏覽器的 UI lane 與走一趟）、`converge-verifier`（收斂驗證）、`code-architect`（三取向對照）。（12-02 刪了 21 天零呼叫的 architect、code-reviewer、fastapi-reviewer、performance-optimizer。）
   - **high（範圍已定，或 A/B／laneyield 證實不掉品質）**：tdd-guide、comment-analyzer、go-reviewer、silent-failure-hunter、typescript-reviewer、python-reviewer（見 `references/lanes.md` §effort）、`doc-slice`（文件片）、doc-updater（codemap／README）、code-explorer、quick-task（graphify 抽取除外，見「硬禁令」）、`blind-judge`（盲評，不載 CLAUDE.md；11-10 對 xhigh 的 A/B 分不出差別、xhigh 貴五成，維持 high）。
   - **內建 agent（general-purpose、Explore、Plan）沒有 frontmatter，effort 跟著主 session 走**：主 session 開 max 它就跑 max，開 medium 就跑 medium。有固定用途的工作一律派上面的專用 agent，general-purpose 只留給不屬於任何一類的雜務。
-  - agent 檔改動不必重啟：改既有檔的 frontmatter，下一次派工就生效；新建或刪除的檔，下一個使用者回合才出現在可用清單（同回合派會 not found）；已在跑的那顆維持舊設定跑完。驗證看 `~/.claude/projects/<proj>/<sid>/subagents/*.jsonl` 的 `"model"` 與 `"effort"`。內建 agent 的模型靠 `~/.claude/settings.json` 的 `CLAUDE_CODE_SUBAGENT_MODEL`；`fork` 永遠跑主 session 的模型與 effort。花費用 `scripts/agentcost.py` 量。
+  - agent 檔改動不必重啟，但要等**下一則使用者訊息**才生效：改既有檔的 frontmatter，同回合再派、背景通知叫醒的回合都還是舊設定；新建或刪除的檔同理（同回合派會 not found）；已在跑的那顆維持舊設定跑完。驗證看 `~/.claude/projects/<proj>/<sid>/subagents/*.jsonl` 的 `"model"` 與 `"effort"`。內建 agent 的模型靠 `~/.claude/settings.json` 的 `CLAUDE_CODE_SUBAGENT_MODEL`（這個改了同回合就生效）；`fork` 永遠跑主 session 的模型與 effort。花費用 `scripts/agentcost.py` 量。
 - **派工前確認 agent 的工具集**：comment-analyzer／planner 等沒有 Write（交付要主 session 落檔或改用有 Write 的 agent）；沒 Bash 的跑不了測試；lane-reviewer 只有 Read／Write／Bash／Grep／Glob、quick-task 多一個 Edit（少背約 15k token 的工具定義），要瀏覽器的派 `ui-lane-reviewer`。有 `tools:` 白名單的 agent 只拿得到列出的工具；定義都不列 `LSP`（從工作目錄看被 git 忽略的路徑——`tmp/` 樹、從主 checkout 查 `.claude/worktrees/*`——找引用與跳定義回假的空結果），找符號與呼叫點一律 grep 加任務包的 caller 清單；定義都有回合規則（獨立的讀取同一則訊息並行發；每回合重付整段 context，回合數就是錢；`scripts/turns.py` 量每回合呼叫數）；每顆都有 `maxTurns`（約 1.3–1.5 × 實測最大回合數，失控保險，到頂會硬停、hand-back 可能不完整）。
-- **主 session 的模型與等待**：Fable 每次呼叫約 Opus 5.5 的 3 倍，閒置失效在 700–800k context 一次 $7–10；派出一批要等 10 分鐘以上的 subagent 之前先縮 context（checkpoint ＋ `/compact` 或 `/clear`）；切模型只在 `/clear` 之後（切了就是全量重寫）；effort 在 Fable／Opus 5.5 切換不打斷快取，派工／收件／寫記錄階段可降 `high`。
+- **主 session 的模型與等待**：Fable 每次呼叫約 Opus 5.5 的 3 倍，閒置失效在 700–800k context 一次 $7–10；派出一批要等 10 分鐘以上的 subagent 之前先縮 context（checkpoint ＋ `/compact` 或 `/clear`）；切模型只在 `/clear` 之後（切了就是全量重寫）；effort 在 Fable／Opus 5.5 以後的版本切換不打斷快取，派工／收件／寫記錄階段可降 `high`。
 - 專案專用 agent 優先於通用 agent；語言專門 reviewer 不能用 general-purpose＋好 prompt 取代（內建清單打的是別的方向）。
 - 委派：自足任務包（目標、輸入路徑、環境規則、交付格式）；**長交付一律寫檔**，hand-back 只要 ≤12 行摘要＋檔案路徑；並行 agent 的中間檔／交付檔名帶片號或 lane 名（共用 scratchpad 會互截）。交付檔名不要用 `report`／`summary` 開頭（大小寫都算），任務書與事後叫它收尾的訊息都一樣：subagent 寫這種檔名會被 harness 擋（「Subagents should return findings as text」），全文改塞進 hand-back；用 `walk-<輪次>.md`、`<片號>-report.md`、`lane-<名>.md` 這種開頭（12-08 查：10-01 起被擋 78 次，檔名全是這兩種開頭；`walk-report.md`、`REVIEW.md` 照樣寫得進去）。
 - **交件最後一行是 `Environment problems:`**（每顆 agent 檔結尾那段）：不是 none 就當下處理（修任務書／腳本）或記進 PROGRESS「殘留」，不略過；跨任務彙總跑 `scripts/envflags.py`。為什麼：沒人看著 subagent 跑，它默默繞過的擋路主 session 看不到。

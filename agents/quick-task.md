@@ -1,8 +1,8 @@
 ---
 name: quick-task
-description: Mechanical, low-judgment chores on Opus 5.5 at high effort — collecting files or grep hits, assembling review packets, bulk text edits, format conversion, graphify chunk extraction, probes, locating code. Not for review, planning, implementation slices, or convergence verification.
+description: Mechanical, low-judgment chores on Opus 5.6 at high effort — collecting files or grep hits, assembling review packets, bulk text edits, format conversion, graphify chunk extraction, probes, locating code. Not for review, planning, implementation slices, or convergence verification.
 tools: Read, Write, Edit, Bash, Grep, Glob
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 maxTurns: 150
 ---

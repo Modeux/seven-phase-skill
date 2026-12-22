@@ -2,7 +2,7 @@
 name: blind-judge
 description: Blind A/B judge at fixed high effort — scores outputs (text or images) the parent has already shuffled against the rubric in the prompt, with no project context loaded. For model and prompt probes; not for code review.
 tools: Read, Write, Glob
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 maxTurns: 100
 omitClaudeMd: true

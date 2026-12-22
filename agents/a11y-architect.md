@@ -2,7 +2,7 @@
 name: a11y-architect
 description: WCAG 2.2 accessibility reviewer and design guide for UI components at fixed xhigh effort; no Bash and no browser (real-browser checks go to ui-lane-reviewer).
 tools: Read, Write, Edit, Grep, Glob
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: xhigh
 maxTurns: 180
 ---

@@ -2,7 +2,7 @@
 name: comment-analyzer
 description: Analyze code comments for accuracy, completeness, maintainability, and comment rot risk.
 tools: Read, Grep, Glob
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 maxTurns: 180
 ---

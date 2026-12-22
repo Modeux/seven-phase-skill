@@ -2,7 +2,7 @@
 name: go-reviewer
 description: Go reviewer for changed Go code at fixed high effort: idiomatic Go, error handling, concurrency, pgx and River usage, performance. Reports findings only.
 tools: Read, Grep, Glob, Bash
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 maxTurns: 180
 ---

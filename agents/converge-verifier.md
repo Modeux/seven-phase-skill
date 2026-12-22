@@ -1,7 +1,7 @@
 ---
 name: converge-verifier
 description: Convergence verifier at fixed xhigh effort — takes assigned review findings and tries to overturn each one against code and execution, then recommends a verdict with evidence. Never edits product code. Replaces general-purpose for verification so effort no longer follows the parent session.
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: xhigh
 maxTurns: 200
 # WHY: allowlist instead of inheriting every tool — inheriting put ~97k tokens of tool definitions

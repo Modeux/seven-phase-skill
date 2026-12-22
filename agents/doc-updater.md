@@ -2,7 +2,7 @@
 name: doc-updater
 description: Codemap and README/guide generator at fixed high effort (docs/CODEMAPS/*); for CLAUDE.md, SPEC, openapi, or comment text use doc-slice.
 tools: Read, Write, Edit, Bash, Grep, Glob
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 maxTurns: 180
 ---

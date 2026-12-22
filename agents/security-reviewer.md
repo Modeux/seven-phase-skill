@@ -2,7 +2,7 @@
 name: security-reviewer
 description: Security review lane at fixed xhigh effort for changes touching user input, auth, credits, prompts to LLMs, media URLs, or data access. Reports findings with a concrete attack path.
 tools: Read, Grep, Glob, Bash
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: xhigh
 maxTurns: 180
 ---

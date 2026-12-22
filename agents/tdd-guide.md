@@ -2,7 +2,7 @@
 name: tdd-guide
 description: Test-first implementation slice at fixed high effort: writes the failing test, the minimal change, and the refactor for the scope the brief names, using the project's own test commands. Not for review or planning.
 tools: Read, Write, Edit, Bash, Grep
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 maxTurns: 380
 ---
