@@ -29,7 +29,7 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from _lanes import expected_lanes, lane_name, read_status  # noqa: E402
-from reviewcov import _PASS, classify  # noqa: E402
+from reviewcov import _PASS, classify, early_changes  # noqa: E402
 
 TEMPLATE = HERE.parent / "assets" / "synth-brief.md"
 
@@ -143,13 +143,16 @@ def main():
     for x in a.extra:
         p, _, why = x.partition(" ")
         extras.append(f"- {why or '主 session 指定'}：`{p}`")
+    early = {n: early_changes(review_dir, n) for n, _, s, _, _ in rows if s != "waived"}
+    notes = a.note + [f"{n} 的報告寫在凍結快照之前，這幾個檔之後改過，位置與內容以 {n}-delta 和快照為準：{'、'.join(files)}"
+                      for n, files in early.items() if files]
     section_flag = f" --section {a.section}" if a.section else ""
     reviewcov_cmd = f"python3 {HERE / 'reviewcov.py'} {review_dir} {review_md}{section_flag}" + "".join(f" {f}" for f in flags)
     fill = {
         "slug": slug, "round_title": round_title, "review_dir": str(review_dir), "review_md": str(review_md),
         "review_md_state": "已有檔，本輪另開一節、不動前幾輪" if review_md.exists() else "新檔",
         "n_lanes": str(len(rows)), "lanes_table": md_table(rows), "index_md": str(index_md), "index_json": str(index_json),
-        "n_ids": str(n_ids), "extra_inputs": "\n".join(extras), "notes": "\n".join(f"  - {n}" for n in a.note) or "  - 無",
+        "n_ids": str(n_ids), "extra_inputs": "\n".join(extras), "notes": "\n".join(f"  - {n}" for n in notes) or "  - 無",
         "reviewcov_cmd": reviewcov_cmd,
     }
     text = TEMPLATE.read_text(encoding="utf-8")

@@ -5,10 +5,12 @@ Usage:
   python3 -m unittest discover -s scripts/tests -p 'test_synth.py' -v
 """
 import json
+import os
 import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "synth.py"
@@ -94,6 +96,32 @@ class SynthTest(unittest.TestCase):
     def test_bad_waive_is_usage_error(self):
         r, out = self.run_synth("--waive", "grok")
         self.assertEqual(r.returncode, 2, out)
+
+    def early(self, **files):
+        """A test lane landed before the freeze; the snapshot then holds `files`."""
+        (self.review / "tasks" / "test.md").write_text("# lane test\n", encoding="utf-8")
+        (self.review / "lane-test.md").write_text(REPORT.format(t="e1"), encoding="utf-8")
+        (self.review / "lane-test.status.json").write_text(json.dumps(
+            {"rc": 0, "ok": True, "source": "workflow", "baseline": "lane-test.baseline.sha256"}), encoding="utf-8")
+        (self.review / "lane-test.baseline.sha256").write_text("1  a.go\n1  b.go\n", encoding="utf-8")
+        (self.review / "baseline.sha256").write_text("".join(f"{d}  {p}\n" for p, d in files.items()), encoding="utf-8")
+        os.utime(self.review / "baseline.sha256", (time.time() - 60,) * 2)
+        os.utime(self.review / "lane-test.md", (time.time() - 3600,) * 2)
+
+    def test_an_early_lane_is_kept_and_what_changed_since_reaches_the_synthesis(self):
+        self.early(**{"a.go": "1", "b.go": "2"})
+        r, out = self.run_synth("--waive", "grok=x")
+        self.assertEqual(r.returncode, 1, out)
+        self.assertRegex(out, r"stale\s+test .*b\.go")
+        (self.review / "tasks" / "test-delta.md").write_text("# lane test-delta\n", encoding="utf-8")
+        with open(self.journal, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "started", "agentId": "a3", "label": "lane-test-delta"}) + "\n"
+                    + json.dumps({"type": "result", "agentId": "a3", "result": {"report_markdown": REPORT.format(t="d1")}}) + "\n")
+        r, out = self.run_synth("--waive", "grok=x")
+        self.assertEqual(r.returncode, 0, out)
+        task = (self.review / "synth-task.md").read_text(encoding="utf-8")
+        self.assertIn("5 條每一條", task)  # go, ts, codex, test, test-delta
+        self.assertRegex(task, r"test 的報告寫在凍結快照之前.*：b\.go")
 
 
 if __name__ == "__main__":

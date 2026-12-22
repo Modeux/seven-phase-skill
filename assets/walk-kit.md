@@ -26,6 +26,7 @@ export TREE=<樹> WALK=<證據目錄> DB=deepweave_walk_<slug> GW_PORT=75xx FE_P
 ~/.claude/skills/seven-phase/scripts/walk_env.sh "$@" || exit $?
 # 這包的種資料寫在這裡
 ```
+拆兩顆同時走（`phases/5-implement.md`「拆兩顆同時走」）就寫兩份 `env.sh`，放 `walk/A/kit/` 與 `walk/B/kit/`：`TREE`、`WALK`、`DB`、每個 port 都不同，`login.js` 的帳號也不同；兩邊共用的種資料寫成一支、兩份都 source。
 ```js
 // login.js
 async (page, walk) => {

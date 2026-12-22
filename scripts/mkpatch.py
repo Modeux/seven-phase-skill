@@ -24,7 +24,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from _common import (DEFAULT_EXCLUDES, SCRATCH_PREFIXES, changed_paths, classify, dirty_paths,  # noqa: E402
-                     file_digest, git, toplevel)
+                     git, toplevel, write_baseline)
 
 
 def untracked_patch(root, path, binary=False):
@@ -70,11 +70,8 @@ def main():
     all_paths = sorted(tracked + untracked)
     outside = sorted(p for p in dirty_paths(root) - set(all_paths) if not p.startswith(SCRATCH_PREFIXES))
 
-    def write_digests(name, paths):
-        (out / name).write_text("".join(f"{file_digest(root / p)}  {p}\n" for p in paths), encoding="utf-8")
-
-    write_digests("baseline.sha256", all_paths)
-    write_digests("outside.sha256", outside)
+    write_baseline(root, out / "baseline.sha256", all_paths)
+    write_baseline(root, out / "outside.sha256", outside)
     (out / "files.txt").write_text("\n".join(all_paths) + "\n", encoding="utf-8")
 
     print(f"tracked {len(tracked)}  untracked {len(untracked)}  HEAD {git(root, 'rev-parse', 'HEAD').strip()}")

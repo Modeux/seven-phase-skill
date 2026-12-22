@@ -610,5 +610,75 @@ class PlanTestsTest(_Base):
         self.assertEqual(r.returncode, 0, out)
 
 
+class EarlyLaneTest(_Base):
+    """The test lane that ran before the freeze counts for the files that did not change since."""
+
+    def setUp(self):
+        super().setUp()
+        self.task("test")
+        self.lane("test", report("LOW"))
+        old = time.time() - 3600
+        os.utime(self.dir / "lane-test.md", (old, old))
+        self.status("test", baseline="lane-test.baseline.sha256")
+        self.digests("lane-test.baseline.sha256", **{"a.go": "1", "a_test.go": "1", "docs/x.md": "1"})
+
+    def status(self, name, **extra):
+        (self.dir / f"lane-{name}.status.json").write_text(json.dumps({"rc": 0, "ok": True, **extra}))
+
+    def digests(self, name, **files):
+        (self.dir / name).write_text("".join(f"{d}  {p}\n" for p, d in files.items()))
+
+    def frozen(self, **files):
+        self.digests("baseline.sha256", **files)
+        r, out = self.run_cov(with_md=False)
+        return r.returncode, out
+
+    def test_nothing_changed_since_is_ok(self):
+        rc, out = self.frozen(**{"a.go": "1", "a_test.go": "1", "docs/x.md": "1"})
+        self.assertEqual(rc, 0, out)
+
+    def test_a_changed_doc_does_not_matter(self):
+        rc, out = self.frozen(**{"a.go": "1", "a_test.go": "1", "docs/x.md": "2", "CLAUDE.md": "1"})
+        self.assertEqual(rc, 0, out)
+
+    def test_code_or_tests_changed_since_are_stale_and_named_in_full(self):
+        long = "backend-golang/internal/" + "x" * 90 + ".go"
+        for label, files, named in (("edited", {"a.go": "2", "a_test.go": "1"}, "a.go"), ("test edited", {"a.go": "1", "a_test.go": "2"}, "a_test.go"),
+                                    ("added", {"a.go": "1", "a_test.go": "1", long: "1"}, long), ("reverted", {"a.go": "1"}, "a_test.go")):
+            with self.subTest(label):
+                rc, out = self.frozen(**files)
+                self.assertEqual(rc, 1, out)
+                self.assertRegex(out, r"(?m)^test\s+stale\s.*test-delta.*" + named)
+
+    def test_a_passing_delta_lane_covers_the_change(self):
+        self.lane("test-delta", report("MEDIUM"))
+        self.status("test-delta")
+        old = time.time() - 60
+        self.digests("baseline.sha256", **{"a.go": "2", "a_test.go": "1"})
+        os.utime(self.dir / "baseline.sha256", (old, old))
+        r, out = self.run_cov(with_md=False)
+        self.assertEqual(r.returncode, 0, out)
+
+    def test_a_delta_lane_that_failed_or_belongs_to_an_older_freeze_covers_nothing(self):
+        self.lane("test-delta", report("MEDIUM"))
+        self.status("test-delta", ok=False)
+        rc, out = self.frozen(**{"a.go": "2", "a_test.go": "1"})
+        self.assertRegex(out, r"(?m)^test\s+stale")
+        self.status("test-delta")
+        old = time.time() - 60
+        os.utime(self.dir / "lane-test-delta.md", (old, old))
+        rc, out = self.frozen(**{"a.go": "2", "a_test.go": "1"})
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"(?m)^test\s+stale")
+
+    def test_nothing_to_compare_with_is_stale(self):
+        r, out = self.run_cov(with_md=False)
+        self.assertRegex(out, r"(?m)^test\s+stale")
+        (self.dir / "lane-test.baseline.sha256").unlink()
+        rc, out = self.frozen(**{"a.go": "1"})
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"(?m)^test\s+stale")
+
+
 if __name__ == "__main__":
     unittest.main()

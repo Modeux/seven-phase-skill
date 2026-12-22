@@ -4,6 +4,7 @@
 Usage:
   python3 -m unittest discover -s scripts/tests -p 'test_wf_reports.py' -v
 """
+import hashlib
 import json
 import pathlib
 import subprocess
@@ -16,7 +17,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "wf_reports.py"
 
 
-class WfReportsTest(unittest.TestCase):
+class _Base(unittest.TestCase):
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
         self.tmp = pathlib.Path(self._td.name)
@@ -37,6 +38,8 @@ class WfReportsTest(unittest.TestCase):
     def status(self, label):
         return json.loads((self.out / f"{label}.status.json").read_text())
 
+
+class WfReportsTest(_Base):
     def test_started_and_result_lands_report_and_ok_status(self):
         self.write_journal({"type": "started", "agentId": "a1", "label": "lane-go"},
                            {"type": "result", "agentId": "a1", "result": {"report_markdown": "### [LOW] x\n"}})
@@ -113,6 +116,71 @@ class WfReportsTest(unittest.TestCase):
         r, out = self.run_wf("--only", "lane-go")
         self.assertEqual(r.returncode, 0, out)
         self.assertFalse((self.out / "lane-ts.status.json").exists())
+
+
+class EarlyLaneTest(_Base):
+    """A lane launched before the review snapshot is frozen, on a tree of its own."""
+
+    def setUp(self):
+        super().setUp()
+        self.tree = self.tmp / "tree"
+        self.tree.mkdir()
+        self.git("init", "-q")
+        for rel in ("a.go", "gone.go"):
+            (self.tree / rel).write_text("old\n", encoding="utf-8")
+        self.git("add", ".")
+        self.git("commit", "-qm", "init")
+        (self.tree / "a.go").write_text("new\n", encoding="utf-8")
+        (self.tree / "b_test.go").write_text("added\n", encoding="utf-8")
+        (self.tree / "gone.go").unlink()
+        (self.out / "tasks").mkdir(parents=True)
+        for n in ("go", "test"):
+            (self.out / "tasks" / f"{n}.md").write_text("dispatch\n")
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.tree), "-c", "user.email=t@t", "-c", "user.name=t", *args], check=True, capture_output=True)
+
+    def land(self, label, text="### [LOW] x\n", *extra):
+        self.write_journal({"type": "started", "agentId": label, "label": label},
+                           *([{"type": "result", "agentId": label, "result": {"report_markdown": text}}] if text else []))
+        return self.run_wf(*extra)
+
+    def test_early_run_keeps_what_the_lane_read_and_expects_no_other_lane(self):
+        r, out = self.land("lane-test", "### [LOW] early\n", "--early-tree", str(self.tree))
+        self.assertEqual(r.returncode, 0, out)
+        self.assertFalse((self.out / "lane-go.status.json").exists())
+        st = self.status("lane-test")
+        self.assertEqual((st["ok"], st["baseline"]), (True, "lane-test.baseline.sha256"))
+        sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
+        self.assertEqual((self.out / st["baseline"]).read_text(),
+                         f"{sha('new' + chr(10))}  a.go\n{sha('added' + chr(10))}  b_test.go\nDELETED  gone.go\n")
+
+    def test_the_later_fan_out_leaves_an_early_lane_alone(self):
+        self.land("lane-test", "### [LOW] early\n", "--early-tree", str(self.tree))
+        before = self.status("lane-test")
+        r, out = self.land("lane-go")
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(self.status("lane-test"), before)
+        self.assertEqual((self.out / "lane-test.md").read_text(), "### [LOW] early\n")
+
+    def test_an_early_lane_that_died_is_missing_in_the_later_fan_out(self):
+        r, _ = self.land("lane-test", None, "--early-tree", str(self.tree))
+        self.assertEqual(r.returncode, 1)
+        r, out = self.land("lane-go")
+        self.assertEqual(r.returncode, 1, out)
+        self.assertRegex(out, r"MISSING lane-test.*never started")
+        self.assertFalse(self.status("lane-test")["ok"])
+
+    def test_a_lane_run_again_on_the_snapshot_is_no_longer_early(self):
+        self.land("lane-test", "### [LOW] early\n", "--early-tree", str(self.tree))
+        self.land("lane-test", "### [LOW] again\n", "--only", "lane-test")
+        self.assertNotIn("baseline", self.status("lane-test"))
+
+    def test_a_patch_folder_is_not_a_tree(self):
+        (self.tmp / "patches").mkdir()
+        r, out = self.land("lane-test", "### [LOW] early\n", "--early-tree", str(self.tmp / "patches"))
+        self.assertEqual(r.returncode, 2, out)
+        self.assertFalse((self.out / "lane-test.md").exists())
 
 
 if __name__ == "__main__":

@@ -21,7 +21,9 @@ Each lane is classified, first match wins:
               with the same packet finished ok later (a rerun); excuse it with --waive <that name>=REASON
   missing     no lane-<name>.md
   empty       blank report
-  stale       report older than baseline.sha256 (written when the review snapshot was frozen)
+  stale       report older than baseline.sha256 (written when the review snapshot was frozen). A lane that ran before the
+              freeze (`wf_reports.py --early-tree`) is judged by content instead: stale when a file other than docs differs
+              between the tree it read and the snapshot and no passing lane <name>-delta covers it; the files are listed
   mixed       `### [SEVERITY]` headings plus other severity-tagged title lines (`## [HIGH]`, `**[HIGH]**`,
               `- 【HIGH】`, `### F7 [HIGH]`, a heading glued after prose): those findings get no id
               (--ack-manual after merging them by hand; --index lists the unnumbered lines)
@@ -57,6 +59,7 @@ import re
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
+from _common import classify as file_kind, read_baseline  # noqa: E402
 from _lanes import (LANE_ID, SEV_TAG, expected_lanes, lane_name, read_status, renamed_failed_statuses,  # noqa: E402
                     report_findings, stray_findings)
 from _mdtable import cells, map_tables, pick_col, row_ids, tables, unfenced  # noqa: E402
@@ -92,6 +95,16 @@ def _count_mismatch(st, heads):
     return "; ".join(diff) or None
 
 
+def early_changes(review_dir, name):
+    """Files other than docs that differ between the tree an early lane read and the snapshot; [] for any other lane."""
+    own = (read_status(review_dir, name) or {}).get("baseline")
+    if not own:
+        return []
+    d = pathlib.Path(review_dir)
+    read, snap = ({path: digest for digest, path in read_baseline(d / f)} for f in (own, "baseline.sha256"))
+    return sorted(p for p in read.keys() | snap.keys() if read.get(p) != snap.get(p) and file_kind(p) != "doc")
+
+
 def classify(review_dir, name, waived, acked, baseline_mtime):
     """-> (state, detail, [{n, severity, title, location}, ...])."""
     if name in waived:
@@ -105,7 +118,14 @@ def classify(review_dir, name, waived, acked, baseline_mtime):
     text = f.read_text(encoding="utf-8", errors="replace")
     if not text.strip():
         return "empty", f"{f.stat().st_size} bytes", []
-    if baseline_mtime is not None and f.stat().st_mtime < baseline_mtime:
+    if st is not None and st.get("baseline"):
+        try:
+            changed = early_changes(review_dir, name)
+        except OSError as e:
+            return "stale", f"ran before the freeze, nothing to compare with: {e}", []
+        if changed and classify(review_dir, f"{name}-delta", waived, acked, baseline_mtime)[0] not in _PASS:
+            return "stale", f"needs lane {name}-delta, changed since it ran: {', '.join(changed)}", []
+    elif baseline_mtime is not None and f.stat().st_mtime < baseline_mtime:
         return "stale", "older than baseline.sha256", []
     lines = text.splitlines()
     heads = report_findings(text)
@@ -314,7 +334,8 @@ def main():
 
     print(f"{'lane':16} {'state':14} {'expected via':12} detail")
     for name, state, via, detail in rows:
-        print(f"{name:16} {state:14} {via:12} {detail[:90]}")
+        # WHY stale in full: the files it names are what the <name>-delta lane is told to look at.
+        print(f"{name:16} {state:14} {via:12} {detail if state == 'stale' else detail[:90]}")
     fails = [f"{name} {state}" for name, state, _, _ in rows if state not in _PASS]
     if not expected:
         fails.insert(0, "lane coverage unknown (no tasks/, ext-*.log, *.status.json or --expect)")

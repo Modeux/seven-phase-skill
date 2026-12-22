@@ -125,6 +125,11 @@ def written_since(root, since):
     return None
 
 
+def write_baseline(root, out, paths):
+    """Write the digests of `paths` in `root` to `out`, in the format read_baseline() reads."""
+    pathlib.Path(out).write_text("".join(f"{file_digest(pathlib.Path(root, p))}  {p}\n" for p in sorted(paths)), encoding="utf-8")
+
+
 def read_baseline(baseline):
     """baseline.sha256 lines: '<sha>  <path>' or 'DELETED  <path>'."""
     entries = []

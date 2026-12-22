@@ -9,6 +9,12 @@
 - 需要 prod 數據才能下結論：驗證員寫出**確切查詢**與它會怎麼改變判定，由主 session 用 AskUserQuestion 問 owner 能不能跑（SKILL.md 的 prod 規則）。
 - 驗證員會推翻審查 lane（例：lane 說某文件錯、驗證顯示文件對而 lane 錯）——這正是這一步的價值，裁決以驗證證據為準，並在修復任務包裡寫明「不要照 lane 原建議改」。
 
+## 等的時候先做
+- **驗證員在跑**：剩下修復片的切法與 brief 骨架（檔案範圍、閘指令、條目原文先放，裁決與修法留空）；自己要寫的流出分析列（沒派驗證的條目）；收尾走一趟的任務書（從第 5 階段套件起手，修過的條目清單留空）。
+- **修復片在跑**：PROGRESS 本階段的紀錄骨架、裁決表已定的列、下一批修復片的 brief。
+- **收尾走一趟在跑**：BACKLOG 分流、流出分析、規則檔要搬的耐久結論（§5）。
+- **不做**：替還沒驗完的條目先寫修法或先問拍板題——驗證員會推翻，依據要用它的實測數字（§2）。
+
 ## 2. owner 拍板
 需要拍板的條目用 AskUserQuestion 一次問完（最多 4 題）：每題兩三句白話脈絡、選項寫後果、推薦項排第一、關鍵對比寫進選項說明（選項不帶 `preview`，工具會整題退回）。依據要來自驗證報告的實測數字，不要用審查 lane 的原始宣稱。
 
@@ -44,7 +50,7 @@ REVIEW.md 加「第 N 階段收斂裁決」表（標題含「收斂裁決」）�
 
 ## 5. 全閘與收尾
 - 主 session 親跑 PLAN 的全閘，輸出存 `tmp/<slug>/converge/gate/`，逐項對既存紅基線（判準「零新增」；lint／ruff 這類要逐條比對，不只比數字）。
-- 涉 UI：修復後的真瀏覽器走一趟派 `ui-lane-reviewer`，做法同第 5 階段：與全閘同時跑（最後一片合回後就用快照樹派出）、從走一趟套件起手，修過的條目逐條親手重驗（`assets/walk-kit.md`）。
+- 涉 UI：修復後的真瀏覽器走一趟派 `ui-lane-reviewer`，做法同第 5 階段：與全閘同時跑（最後一片合回後就用快照樹派出）、上一輪單顆 ≥30 分就拆兩顆、從走一趟套件起手，修過的條目逐條親手重驗（`assets/walk-kit.md`）。
 - 耐久結論搬進子目錄 CLAUDE.md／`.claude/rules/` 之後跑 `python3 ~/.claude/skills/seven-phase/scripts/board.py --docsize`，checkpoint 回報這包讓說明檔淨增減多少（「vs HEAD」欄）；有一份被推過上限的（根 `CLAUDE.md` 12KB、`backend-golang`／`angular-workspace` 母檔 20KB、其餘 40KB），這包內就合併改寫或拆成規則檔，拆出去的那份 `paths:` 收到它講到的檔；輸出末段「一起載入」最重的幾組裡有這包碰過的說明檔時，一併回報那一組的大小（SKILL.md「說明檔大小」）。
 - 確認改動檔集合＝原本的檔＋收斂新增的檔：`checktree.py` 對 baseline，「清單外」warning 就是多出來的檔，逐條確認是收斂新增還是並行 session 的改動，沒有無關檔。
 - **收尾清理（硬閘）**：突變紀錄等證據先歸檔到 `tmp/<slug>/`（放在樹外面），再跑 `python3 ~/.claude/skills/seven-phase/scripts/cleanup.py --slug <slug> --root <任務所在的樹> --apply`。它依序停掉這包起的 gateway／ng serve、刪走查資料庫、移除 `tmp/<slug>/` 底下所有審查／修復／走查樹、刪 gateway 執行檔與過期 pid 檔、清殘留測試容器；報告、log、截圖、閘輸出是證據，不刪。第一行 `CLEANUP <slug> OK … left=0` 才算過，這一行貼進 PROGRESS 的閘結果與 checkpoint 回報；`LEFT` 的每一條照它寫的原因處理（資料庫還有別的連線、樹的狀態存不了、git 不認得的樹目錄），處理不了就在回報裡點名。不要再手打 `git worktree remove --force`：工具移除前會把每棵樹的完整狀態存成 git 樹物件（`tmp/<slug>/cleanup-trees.txt`，約兩週內可還原）。owner 之後要再修一輪，`env.sh` 與 `mkworktree.py` 會重建。為什麼：owner 11-17「開發完之後該清理的檔案或程序都要清理掉」；當天盤點，已交付的兩個任務還留著 3 個走查資料庫與 2 份 99MB 的 gateway 執行檔。

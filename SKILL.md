@@ -53,7 +53,7 @@ owner 吃過「一路衝到底、末端才發現前提錯」的虧，也要自�
 1. 結論與下一步寫進 PROGRESS.md（階段表那一列＋「## 下一步」＋「## 第 N 階段紀錄」五行：做了什麼／關鍵裁決／紅→綠或證據／閘結果／殘留），**同時改檔頭 frontmatter**：`status`（`owner` 等 owner 拍板／說繼續／commit／push、`doing` 做到一半被打斷、`blocked` 等外部、`deploy` 已 commit 剩部署驗收、`done`）＋`next`（一句話：下一步是什麼、誰要動）；任務住在 worktree 加 `worktree: <名稱>`，多包任務或階段表推不出來時加 `phase:`（如 `第三包 5/7`）。改完跑 `scripts/planview.py <slug>` 產任務頁（第 2／3／4 階段另有導讀頁；兩者的形狀見 `assets/checkpoint.md`）。精簡路在建檔與交付時各改一次；owner 說 commit 並 commit 完，改成 `status: deploy`、`commit: <feat 的短 hash>`（看板靠它判斷上線沒）、`next` 寫部署要點，**這一次手動跑 `python3 ~/.claude/skills/seven-phase/scripts/board.py`**（任務目錄可能在下一次開 session 前就被刪，ledger 要先存到部署要點）；其他 checkpoint 不手動跑，看板由 SessionStart hook 在 startup／`/clear`／`/compact` 重算。
 2. **完全停止**，白話回報：做了什麼、發現什麼、為什麼這樣決定、接下來幹嘛。
 3. 附一段可直接貼的 `/compact <摘要>`（位置、真相源檔、下一步、全程規則），用 `assets/checkpoint.md` 的形狀；**並明說現在能不能 `/clear`**（判準同檔第 6 條；owner 不要多個任務的 context 混在一起）。
-4. **等 owner 說「繼續」**才進下一階段。不得順勢往下做，也不得在回報裡先問下一階段的問題。例外兩個：第 5 階段等走一趟時先寫第 6 階段的任務書與派工單，只寫不派（`phases/5-implement.md`「等走一趟時先備第 6 階段」）；第 1、6 階段照第 7 條接著做。
+4. **等 owner 說「繼續」**才進下一階段。不得順勢往下做，也不得在回報裡先問下一階段的問題。例外三個：第 5 階段等走一趟時先寫第 6 階段的任務書與派工單，只寫不派（`phases/5-implement.md`「等的時候先做」）；有走一趟的包，測試檢查員跟走一趟同時派（同檔「測試檢查員同時派」）；第 1、6 階段照第 7 條接著做。
 5. 背景 subagent 在 checkpoint 之後才交件：併進記錄，下一則回覆一句話告知，並給更新版 `/compact`。
 6. **compact 要趁暖、要早**：`/compact` 在 owner 離開**之前**貼（主對話快取 1h，`~/.claude/settings.json` 的 `promptCacheTtl`；用量超額時降為 5m；冷的 compact 會把整段歷史按未快取價重讀），主 context 到 400k 就在下一個斷點停下、主動報用量並附 `/compact`（owner 12-19 定；停下來會傷品質時可以超過，超過要說明為什麼；工作途中由 strategic-compact 的 `context_nudge.py` 提醒）。回來發現冷了（`/usage` 的 `Prompt cache (main)` 顯示 cold）而且下一階段不需要延續對話 → `/clear` 再讀 PROGRESS，不要 compact；要放棄一條路用 `/rewind`（回到已快取的前綴，比 compact 便宜）。
 7. **第 1、6 階段回報後接著做，有事才停**（owner 11-10：只在 owner 要做決定的地方停）。照第 1 條寫 PROGRESS（`status: doing`）、照第 2 條發一則白話摘要並明說「接著做下一階段，要停就打字」，不附 `/compact`、不等回覆，同一段對話直接往下：
@@ -121,6 +121,7 @@ commit／push、prod 查詢、fast mode、subagent 模型、graphify 的禁令�
 - **交件最後一行是 `Environment problems:`**（每顆 agent 檔結尾那段）：不是 none 就當下處理（修任務書／腳本）或記進 PROGRESS「殘留」，不略過；跨任務彙總跑 `scripts/envflags.py`。為什麼：沒人看著 subagent 跑，它默默繞過的擋路主 session 看不到。
 - **任務包瘦身**：派工訊息分「必讀」與「需要時再讀」兩欄。必讀只放這片用得到的段落，從原文**逐字摘錄**進 `<片號>-brief.md` 並附出處路徑（用 `scripts/mkbrief.py`，不手抄、不每次現寫摘錄腳本），不改寫成摘要（摘要會引入錯誤，也不是證據）；全文路徑一律留在「需要時再讀」。必讀合計 ≤ 約 90KB（`wc -c`，約 3 萬 token），超過要在派工訊息寫理由。不算在內的：審查對象本身（diff、程式碼）、agent 自己決定去讀的程式碼。為什麼：subagent 的花費七成以上是每一回合重讀累積的上下文，前面多讀一段，後面每一回合都再付一次；逐字摘錄加上保留全文路徑，品質不會因此下降。
 - **>5 顆 agent 共用一份沒實測過的處方 → 先派一顆探針**。
+- **派出去之後不乾等**：第 5–7 階段各有一節「等的時候先做」，先做完不必等結果的下一步才停（Stop hook `stack_nudge.py` 每波提醒一次）。
 
 ## 腳本
 `scripts/` 每支都有 `--help`（`python3 ~/.claude/skills/seven-phase/scripts/<name>.py --help`），一支一行的用途索引在 `references/scripts.md`。要量、要組包、要收件之前先查有沒有現成的，不要現寫：
@@ -129,6 +130,6 @@ commit／push、prod 查詢、fast mode、subagent 模型、graphify 的禁令�
 - 閘與收件：`gate`、`mutate`、`recv`、`dockerslot`、`dbq`、`cleanup`
 - 走一趟：`run_kit.mjs`、`walk_lib.mjs`、`walk_env.sh`
 - 看板、任務頁、驗收：`board`、`planview`、`accept`
-- 量測（檢討與調路數）：`taskcost`、`agentcost`、`laneyield`、`claudemdcost`、`wallclock`、`uilane_audit`、`turns`、`ctxio`、`tx`、`envflags`
+- 量測（檢討與調路數）：`taskcost`、`agentcost`、`laneyield`、`claudemdcost`、`wallclock`、`critpath`、`uilane_audit`、`turns`、`ctxio`、`tx`、`envflags`
 
 Bash 一律絕對路徑或 `git -C`／`go test -C`，**不要 `cd`**（工作目錄會殘留，下一個 bridge 或 pathspec 會跑錯樹）。

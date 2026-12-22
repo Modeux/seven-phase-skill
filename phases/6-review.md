@@ -10,6 +10,7 @@
 2. `scripts/mkworktree.py` 建 **唯讀快照**（所有 lane 的 file:line 以它為準），突變一律 `scripts/mutate.py`：Go 走 overlay，直接在快照上跑、不碰樹；前端或 Python 才要另建一棵**突變樹**，指定唯一 writer（通常 pr-test-analyzer）。
 3. 為什麼不讓 lane 直接看主樹：有 Bash 的 lane 遇到「想驗證」的衝動就會寫檔；快照的免疫力來自「沒有人寫它」。可寫的樹在**所有** lane 的共用任務書明寫「唯一 writer＝X」，不只寫在 X 的 prompt。
 4. 快照裡放一份 `tmp/review-input/`（SPEC、PLAN、patch、files.txt），給外審用。
+5. **測試檢查員在第 5 階段已經先派的**：先確認它落檔了（`lane-test.status.json` 有 `baseline`），凍結後、派工前跑 `python3 scripts/reviewcov.py tmp/<slug>/review --list` 看 `test` 那一列（其他路還沒交件，顯示 missing 是正常的）。`ok`＝之後沒改過檔，沿用它的報告，這次扇出不派 `lane-test`。`stale` 會列出它跑完之後改過的檔（走一趟的修片）：多寫一張 `tasks/test-delta.md`，這次扇出加一路 `lane-test-delta`（`pr-test-analyzer`；必讀 `lane-test.md` 與這幾個檔的 diff，只查這幾個檔），它過了 `test` 那一列才會放行；改過的檔超過原本一半，就不做補查、整路重派 `lane-test`。那顆還在跑，就先派其他路，它落檔後再照這條判。
 
 ## 3. 共用任務書
 從 `assets/review-brief.md` 填：這包在做什麼（白話）、真相源、審查對象與新檔清單、環境規則（唯讀、禁在 host 跑會重建共用環境的指令、測試配方、禁連 prod 與量測 API）、證據規則（註解與文件不是證據、任務書裡的事實是待否證的假設）、**已知既存紅**（不要報）、owner 指定的重點面 F1…、報告格式與「已查證無問題」一節。
@@ -27,6 +28,11 @@
 - 涉 UI 的 UI/UX lane（`ui-lane-reviewer`）以 SPEC 的 UI/UX 條目驗收：design system 一致性、無障礙（語意標籤、鍵盤、焦點）、loading／empty／error 狀態、響應式；用瀏覽器實際渲染、截圖為證，每次量測附 DOM 指紋證明量的是本包。驗不了的標「需人工目視」交 owner。第 5 階段的走一趟套件只給起環境的部分（`env.sh`、`login.js`、種資料），不給量測腳本與上一輪結果（`assets/walk-kit.md`「誰能用哪部分」）。
 - 測試 lane 的整合突變與閘經 `mutate.py`／`gate.py` 跑、自己拿 Docker 槽，不包 `scripts/dockerslot.py`；其他吃 Docker 的指令才照第 5 階段「共用資源」包；內審各路同一個 Workflow 一次扇出，不分波。測試 lane 的突變與測試批次背景跑（帶 `--out`），沒事可做時用 `mutate.py --await`／`gate.py --await` 一次等到結果，不用 `ls`／`date`／`sleep` 查進度、不寫 waiter（`pr-test-analyzer` 規則；11-07：它是審查波最慢的一路；12-08：每次約 40 次查進度、佔該路花費約三分之一）。
 - 突變只在突變樹做；主 session 在審查期間起的 dev server／`go run` 記下啟動時間——「檔案已還原」不等於「跑著的程序已還原」。
+
+## 等的時候先做
+- **各路在審**：PROGRESS 本階段的紀錄骨架；第 7 階段兩份任務書的固定段落——修復任務包（`assets/fixplan.md`）與收斂驗證（`assets/converge-brief.md`）的背景、owner 拍板、環境規則、閘指令，條目留空，放 `tmp/<slug>/converge/`。
+- **合成在跑**：照 `findings-index.md` 先讀全部 CRITICAL／HIGH 的原文（§5 核對時本來就要讀）。
+- **不做**：改主樹（審完要對 baseline，修片也從快照起樹）；合成派出去之前讀 lane 報告（§5）。
 
 ## 5. 收件與去重
 - 每份報告先 `grep -i truncated`；審完 `scripts/checktree.py --baseline <review 目錄>/baseline.sha256 <主 checkout>` 驗一次：baseline 檔不符＝有 lane 寫到主樹；「清單外」warning 逐條看是不是並行 session／owner 的正常改動（主 checkout 是共用的，所以預設只警告）。

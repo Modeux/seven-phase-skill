@@ -11,10 +11,15 @@ a result's `counts` object, e.g. {"critical": 0, "high": 1, ...}, is kept in the
 Usage:
   python3 wf_reports.py --journal <transcript dir>/journal.jsonl --out-dir tmp/<slug>/review
   python3 wf_reports.py --journal ... --out-dir ... --field report_markdown --only lane-go lane-ts
+  python3 wf_reports.py --journal ... --out-dir ... --early-tree <the tree that lane read>
 Labels become file names as-is (label 'lane-go' -> lane-go.md). Existing files are overwritten.
-When <out-dir>/tasks/ exists, every tasks/<x>.md whose label lane-<x> never started is MISSING too.
+When <out-dir>/tasks/ exists, every tasks/<x>.md whose label lane-<x> never started is MISSING too, unless
+--early-tree landed that lane before.
+--early-tree: this run left before the review snapshot was frozen (the test lane that starts with the walk-through,
+phases/5-implement.md). The digests of the change in that tree are kept as <label>.baseline.sha256 and named in the
+status; reviewcov.py compares them with the snapshot. No other dispatched lane is expected of such a run.
 Exit 1 when a started agent has no result or its result lacks the field, a result has no started event,
-an --only label is unknown, or a dispatched lane never started (listed on stderr).
+an --only label is unknown, or a dispatched lane never started (listed on stderr); 2 on bad arguments.
 """
 import argparse
 import json
@@ -23,7 +28,8 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from _lanes import write_status  # noqa: E402
+from _common import changed_paths, is_worktree_root, write_baseline  # noqa: E402
+from _lanes import read_status, write_status  # noqa: E402
 
 
 def main():
@@ -32,7 +38,10 @@ def main():
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--field", default="report_markdown")
     ap.add_argument("--only", nargs="*", help="labels to write (default: every started agent)")
+    ap.add_argument("--early-tree", metavar="TREE", help="the run left before the snapshot was frozen and read this tree")
     a = ap.parse_args()
+    if a.early_tree and not is_worktree_root(a.early_tree):
+        ap.error("--early-tree %s is not the root of a git work tree" % a.early_tree)
 
     labels, results = {}, {}
     with open(a.journal, encoding="utf-8") as f:
@@ -52,6 +61,11 @@ def main():
 
     def status(label, aid, error=None, report=None, counts=None):
         extra = {"counts": counts} if isinstance(counts, dict) else {}
+        if a.early_tree and error is None:
+            # WHY from the tree and not from the baseline.sha256 it was built with: a patch folder gets frozen again
+            # after a walk fix, and that file then equals the snapshot although this lane never read the fixed files.
+            extra["baseline"] = label + ".baseline.sha256"
+            write_baseline(a.early_tree, os.path.join(a.out_dir, extra["baseline"]), [p for _, p in changed_paths(a.early_tree)])
         write_status(os.path.join(a.out_dir, label + ".status.json"), source="workflow", journal=journal,
                      agent_id=aid, rc=0 if error is None else 1, ok=error is None, error=error, report=report, **extra)
         if error is not None:
@@ -83,13 +97,17 @@ def main():
     for label in a.only or []:
         if label not in started and not pathlib.Path(a.out_dir, "tasks", label.removeprefix("lane-") + ".md").exists():
             problems.append("--only %s: no such label in the journal" % label)
-    for task in sorted(pathlib.Path(a.out_dir, "tasks").glob("*.md")):
+    for task in [] if a.early_tree else sorted(pathlib.Path(a.out_dir, "tasks").glob("*.md")):
         label = "lane-" + task.stem
         if label in started or (a.only and label not in a.only):
             continue
+        st = read_status(a.out_dir, label) or {}
+        if st.get("baseline"):  # written only with a report that landed
+            print("%-24s landed early, kept  %s" % (label, st.get("report")))
+            continue
         # WHY: a lane the Workflow never launched leaves no journal trace at all; without this it is
         # invisible, and an older lane-<x>.md from a previous round would pass as this round's report.
-        status(label, None, "never started (tasks/%s exists)" % task.name)
+        status(label, None, "never started (tasks/%s exists; if it left before the freeze, land its run with --early-tree)" % task.name)
     for p in problems:
         print("MISSING " + p, file=sys.stderr)
     sys.exit(1 if problems else 0)

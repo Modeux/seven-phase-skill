@@ -16,7 +16,14 @@
 - **隔離**：每片一棵私有 worktree。工作樹有未 commit 的改動時，`isolation: "worktree"` 起在預設分支、看不到這些改動——改用 `scripts/mkworktree.py`（detach 到本 HEAD＋套 `mkpatch.py` 產的 patch＋驗 sha）自己建樹，派工訊息寫明樹的絕對路徑。**每次重跑 `mkpatch.py` 凍結新基準、派那一波第一片之前，同一份 patch 多建一棵不給任何人改的基準樹**（放在那份 patch 的資料夾裡，`<patch 資料夾>/wt-snap`；不沿用上一波的樹）：收件時 `recv.py --snapshot` 要的是這棵樹的根，不是放 `change.patch` 的那個資料夾（`mkworktree.py` 建完會印出要傳的絕對路徑）。
 - **交回**：agent 在私有樹改完，主用 `scripts/merge_back.py` 對快照算出改過的檔，確認主樹那些檔仍等於快照、片間零重疊後複製回主樹（不靠 agent 產 patch；`git apply` 從子目錄跑會靜默略過目錄外 hunk）。同波兩片打到同檔＝矩陣寫錯，回 Plan 修，不硬合。
 - **共用資源——上限加在指令上，不加在 agent 上**：檔案互斥的片一波派完，不為 Docker 分波。任務包寫明：經 `gate.py`／`mutate.py`／`recv.py` 跑的測試自己拿 Docker 槽（預設同時 3 條、其餘排隊），**不要再包** `dockerslot.py`（包了只沿用外層那一槽；外層一槽、裡面要 `--all` 直接報錯）；主 session 的全量整合直接跑 `gate.py go --all`，它自己拿全部槽。其他吃 Docker 的指令（手打的 `go test -tags integration`、testcontainers、sqlc 容器）才包 `scripts/dockerslot.py --`（Bash 設 `timeout: 600000`；exit 75＝等太久，照訊息重試或回報）；sqlc 用 `--pool sqlc --slots 1`。前端片不吃 Docker，不排在後端片後面——派工同時由主 session 先在前端樹跑 `pnpm install`。前台整包閘全機一次一趟、`gate.py` 自己排隊（`references/project-deepweave.md`「前台測試排隊」）：片照樣一波派完，整包閘背景跑、用 `--await` 等，不要手打 `ng test` 跑整包。每波結束清殘留網路；測試容器不必自己清——`dockerslot.py` 拿到槽位後、指令結束後各清一次殘留的 testcontainers（`gate.py` 同樣），清到東西時 stderr 印一行數量；Python 共用 venv 只准唯讀掛載進一次性容器。為什麼：agent 九成時間在讀碼與推理、`go test` 約佔 4%，按 agent 分波等於讓不碰 Docker 的時間也排隊（age-gate-unify 第 7 階段：驗證員 3＋2 兩波多等約 17 分、前端修復片等後端那波約 39 分）。
-- **先探針再整批**：第一波只派一片驗「寫紅＋綠＋交 red-run.out」處方，通過才併發其餘。
+- **第一波就整波派**，不先派一片試處方：「寫紅＋綠＋交 red-run.out」已經是固定做法。先派一片只留給全新的派工形狀（沒用過的 agent 定義、交付格式或環境做法）；資料層要先做的片照 PLAN 的 wave 排，不算探針。
+
+## 等的時候先做
+派出一波之後、走一趟與全閘在跑時，主 session 先把不必等結果的下一步做完才停。漏了的話 Stop hook（`scripts/stack_nudge.py`）每波提醒一次；下一步真的全看它們的結果，回一句就停。
+- **實作片在跑**：PROGRESS 這一波的紀錄骨架（片號、範圍、閘指令先填，結果留空）；下一波每片的 brief（`mkbrief.py`，內容在 PLAN 就定了）與由主寫的紅。紅先放 `tmp/<slug>/`，這一波合回後才搬進主樹跑：先放進主樹會跟在跑的片撞檔（主樹不等於快照，收件被擋），也可能讓同一個套件編不過。已是最後一波，就寫走一趟的任務書、`env.sh` 與測試檢查員的派工單，最後一片一合回就能派。
+- **走一趟與全閘在跑**（owner 11-10）：照 `phases/6-review.md` §1、§3、§4 先寫好 `numstat.py` 路數、共用任務書、各路派工單 `tmp/<slug>/review/tasks/<名>.md`、Workflow script 與外審指令。**只寫不派**：§2 凍結快照與派工照舊等 owner 說「繼續」，唯一先派的是測試檢查員（下一節）。走一趟帶出修片的，修完只補任務書受影響的段落（審查對象、新檔清單、已知既存紅）。走一趟本身仍擋第 6 階段：「全閘過就派全部審查」owner 11-10 聽完代價後不採（走一趟的修法少一層審查、與第 6 階段 UI lane 在同一個走查 DB 互踩）。
+- **不做**：讀在跑的片正在寫的樹、重跑它們的測試、先寫要看它們結果才寫得出來的句子。
+- 為什麼：11-20～12-21 開工的 44 個任務，第 5–7 階段有 21% 的時間（每任務 1.4 小時）是 agent 都停著、只有主 session 在做（`scripts/critpath.py`）；從「繼續」到第 6 階段派出中位 7.7 分，大半在寫任務書。
 
 ## 主 session 的驗收（不放寬）
 - 偏離裁決：agent 自報的每條偏離逐條接受／否決，否決的寫成第二輪紅丟回同一 agent。
@@ -28,7 +35,8 @@
 - 全閘（整合全包、lint、audit、前端整包＋production build、契約 lint）只在本階段末跑一次，判準是「對既存紅基線零新增」。
 - 涉 UI 的包，階段末的真瀏覽器走一趟派 `ui-lane-reviewer`（步驟、樹與 dev server、證據目錄寫在任務包）；主 session 讀結論、開它點名的一兩張截圖。為什麼：瀏覽器輸出很大，留在主 session 會讓之後每一回合都重付（owner 10-05 定）。
   - **與全閘同時跑**：最後一片合回主樹後，立刻用 `mkpatch.py`＋`mkworktree.py` 建走一趟專用的快照樹並派出，主 session 同時在主樹跑全閘。全閘期間主樹又改了檔：`checktree.py --baseline <走一趟快照的 baseline.sha256> <主 checkout>` 列出變動，有走一趟碰得到的執行期檔（前端非 spec 檔、handler／service／SQL）就只重驗涉及的步驟（用套件）；只動測試、文件、lint 樣式的不必重驗。為什麼：走一趟不等全閘，每趟省約 15–20 分。
-  - **等走一趟時先備第 6 階段**（owner 11-10）：走一趟與全閘派出後，主 session 照 `phases/6-review.md` §1、§3、§4 先寫好 `numstat.py` 路數、共用任務書、各路派工單 `tmp/<slug>/review/tasks/<名>.md`、Workflow script 與外審指令。**只寫不派**：§2 凍結快照與派工照舊等 owner 說「繼續」。走一趟帶出修片的，修完只補任務書受影響的段落（審查對象、新檔清單、已知既存紅）。為什麼：10-20～11-06 從「繼續」到第 6 階段派出中位 7.7 分（16 次、4.9–15.9），大半在寫任務書；走一趟中位 36 分，主 session 本來閒著。走一趟本身仍擋第 6 階段：「全閘過就派審查」owner 11-10 聽完代價後不採（走一趟的修法少一層審查、與第 6 階段 UI lane 在同一個走查 DB 互踩、合成工具要改）。
+  - **拆兩顆同時走**：第一次走而任務書列的步驟 ≥10 步，或上一輪單顆跑了 ≥30 分，就拆成 A 版面與無障礙、B 流程與資料。兩顆要彼此碰不到：同一份 patch 建兩棵樹 `walk/wt-A`、`walk/wt-B`；套件與證據各放 `walk/A`、`walk/B`（各自的 `kit/`）；資料庫 `deepweave_walk_<slug>_a`、`_b`；port 相鄰（Redis index 由 port 算出、自動不同）；登入**不同帳號**（推播頻道只認使用者 id，兩站用同一個種子帳號會互收）。每一步只歸一顆；「做 → 重整 → 再看」整條歸 B，不切開。任務書寫明另一顆負責什麼：看到不歸自己的問題記一行、不追。重走只重走受影響的那一半。為什麼：走一趟的時間有 83% 只有它這一顆 agent 在跑，≥30 分的中位 44 分；home-scene 與 referral 拆開走，兩顆加起來 81、70 分，實際等 45、41 分，四份報告都沒寫到互相干擾。以前不拆是因為共用資料庫與帳號會互踩、會切斷「重整後狀態」，上面兩條就是在解這兩件事；代價是多付一份起環境與讀碼（每顆約 $9–14）。
+  - **測試檢查員同時派**（有走一趟的包才提前，其他包照舊第 6 階段一起派）：走一趟那份 patch 再建一棵它專用的樹 `tmp/<slug>/review/wt-test`（唯一 writer，不跟走查共用），派工單寫在 `tmp/<slug>/review/tasks/test.md`（名字固定 `test`；共用任務書這時還沒有，環境規則、報告格式、PLAN 閘指令與維度表直接寫進這張單），用單顆 `Workflow` 派：`agentType: 'pr-test-analyzer'`、`label: 'lane-test'`、schema 同第 6 階段。交件後落檔：`python3 scripts/wf_reports.py --journal <那次 run 的 journal.jsonl> --out-dir tmp/<slug>/review --early-tree tmp/<slug>/review/wt-test`。它的發現不在第 5 階段修，留到第 6 階段一起合成；有 CRITICAL 才在 checkpoint 提。走一趟之後才改到的檔由第 6 階段補查（`phases/6-review.md` §2）。為什麼：它是審查波最慢的一路（中位 26.5 分），看的是測試守不守得住，不必等走一趟的結果。
   - **交件附走一趟套件**（`assets/walk-kit.md`，任務包寫明套件路徑與該檔路徑；步驟寫成 runner 相容）。修完重走、第 7 階段收尾那趟從套件起手，**主 session 派工前先用 `scripts/run_kit.mjs` 一次跑完套件**，沒有 `summary.json` 不派（`walk-kit.md`「重走怎麼用」第 0 步）：重走實測中位 30 分、比第一次 25 分還久，因為每次都從零摸環境與頁面（約四成呼叫在讀檔）。
   - 走一趟找到「中」以上的行為 bug：修片照 SKILL.md「修片進場門檻」，任務包用 `assets/fixplan.md`。
   - 有原型差異表的包：走一趟對照差異表的 P 編號報「像了／還差」。要擴大或縮小對齊範圍＝改 SPEC 差異表，先停 checkpoint 問 owner，不在修片裡順手改。
