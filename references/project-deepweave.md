@@ -2,6 +2,8 @@
 
 專案的權威規則在根 `CLAUDE.md` 與各子目錄 `CLAUDE.md`；這裡只放七階段流程裡反覆要用、容易打錯的指令與基線。
 
+**寫任務包前先讀專案 skill**：子 agent 沒有 Skill 工具，檢查清單由主 session 讀完、把用得到的項目摘進那一片的 brief。欄位跨兩層以上（migration、Go handler、`api.types.ts`、元件）→ `.claude/skills/schema-consistency/SKILL.md`；開或改 pgx 交易、隔離級別、`40001`／`40P01` 重試、新增收 `DBTX` 的函式 → `.claude/skills/pgx-transactions/SKILL.md`；這片要寫測試 → `.claude/skills/meaningful-test-design/SKILL.md`。
+
 ## 測試與閘
 **跑測試一律走 `gate.py`，不要手打 `go test`／`ng test`／`docker run`**（它處理 GOROOT、`-tags integration`、Docker 槽位、逾時、ai 的一次性容器與掛載點，輸出判定一行就讀完）：
 ```

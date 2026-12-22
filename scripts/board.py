@@ -72,9 +72,11 @@ PULL_MARK = "拉動"
 # WHY: the 10-05／10-06 slimming (24 CLAUDE.md 1.35MB → 0.68MB) regrew to 1.12MB in 11 days under a text-only
 # 「合併改寫、不往後追加」rule; a nested CLAUDE.md is reloaded every turn once read, so size is recurring cost.
 DOC_CAP, DOC_GROWTH, DOC_GROWTH_MIN = 40_000, 0.20, 2_000
-# WHY: these three load on nearly every run, so the shared 40KB cap never flags them; the 11-04 slimming took them
-# to 11.7／18.4／14.0KB and this keeps a fourth slimming from being the way anyone notices (owner 11-04).
-DOC_HOT_CAPS = {"CLAUDE.md": 12_000, "backend-golang/CLAUDE.md": 20_000, "angular-workspace/CLAUDE.md": 20_000}
+# WHY: these load on nearly every run, so the shared 40KB cap never flags them, and a cap far above the current size
+# lets the file grow back unnoticed: 12-22 the capped root had held for seven weeks while uncapped db/CLAUDE.md
+# gained 5k characters in a month. Each cap sits just above the size the last slimming left.
+DOC_HOT_CAPS = {"CLAUDE.md": 8_000, "backend-golang/CLAUDE.md": 17_000, "angular-workspace/CLAUDE.md": 20_000,
+                "db/CLAUDE.md": 20_000}
 DOC_RE = re.compile(r"(^|/)CLAUDE\.md$|^\.claude/rules/.+\.md$")
 DOC_SKIP = ("tmp/", ".claude/worktrees/")
 # WHY: the per-file cap is met by splitting a file and keeping its `paths:`, which loads the same bytes (11-30:
