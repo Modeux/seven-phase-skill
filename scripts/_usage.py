@@ -23,16 +23,17 @@ import subprocess
 import time
 
 # WHY: per-MTok (input, cache write 5m, cache read, output) from the claude-api skill model table cached
-# 2026-11-03 (Fable 5.2 and Sonnet 5.5's cache read added 12-02, Opus 5.6 added 12-22). A model missing
-# here prices at $0 and only shows as `unpriced` in the quality line — the 12-02 retro found every Fable
-# 5.2 main session read $0 (main session understated by ~$6k over 21 days); add a row the day a new model
-# id appears.
+# 2026-11-03 (Fable 5.2 and Sonnet 5.5's cache read added 12-02, Opus 5.6 and Sonnet 5.6 added 12-22). A
+# model missing here prices at $0 and only shows as `unpriced` in the quality line — the 12-02 retro found
+# every Fable 5.2 main session read $0 (main session understated by ~$6k over 21 days); add a row the day a
+# new model id appears.
 PRICES = {
     "claude-opus-5-6": (4, 5, 0.2, 20),
     "claude-opus-5-5": (4, 5, 0.2, 20),
     "claude-opus-5": (5, 6.25, 0.5, 25),
     "claude-fable-5-2": (8, 10, 0.2, 40),
     "claude-fable-5-1": (10, 12.5, 0.25, 50),
+    "claude-sonnet-5-6": (2, 2.5, 0.1, 10),
     "claude-sonnet-5-5": (2, 2.5, 0.1, 10),
     "claude-sonnet-5": (2, 2.5, 0.2, 10),
     "claude-haiku-4-5-20251001": (1, 1.25, 0.1, 5),
