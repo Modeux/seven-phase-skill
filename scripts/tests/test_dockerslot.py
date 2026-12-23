@@ -5,6 +5,7 @@ before and after a command in the default pool.
 
 Usage: python3 -m unittest discover -s scripts/tests -p 'test_dockerslot.py' -v
 """
+import fcntl
 import json
 import os
 import pathlib
@@ -12,8 +13,10 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import unittest.mock
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "dockerslot.py"
 # WHY a fake: the sweep would otherwise remove real leftovers from the machine running the tests.
@@ -284,6 +287,99 @@ class InProcessTest(unittest.TestCase):
         self.assertIsNone(self.take(take_all=True))
         self.slot.release(held)
         self.assertEqual(self.open_fds(), before)
+
+    def borrow(self, want=2, d=None):
+        return self.slot.borrow(d or self.dir, "p", 3, want, ["extra"])
+
+    def take3(self, take_all=False, **kw):
+        return self.slot.acquire(self.dir, "p", 3, take_all, 0.2, ["x"], announce=False, **kw)
+
+    def busy(self):
+        return len(self.slot.holders(self.dir, "p", 3))
+
+    def test_borrowing_takes_free_slots_up_to_what_was_asked_and_never_waits(self):
+        mine = self.take3()
+        one = self.borrow(want=1)
+        self.assertEqual((len(one), self.busy()), (1, 2))
+        rest = self.borrow()
+        self.assertEqual((len(rest), self.busy()), (1, 3))
+        self.assertIn("extra", self.slot.holders(self.dir, "p", 3)[2])
+        t0 = time.monotonic()
+        self.assertEqual(self.borrow(), [])
+        self.assertLess(time.monotonic() - t0, 0.5)
+        self.slot.release(mine + one + rest)
+        self.assertEqual(self.busy(), 0)
+
+    def test_nothing_is_borrowed_while_someone_queues(self):
+        for take_all in (False, True):
+            with self.subTest(take_all=take_all):
+                full = [self.take3() for _ in range(3)]
+                queued, got = threading.Event(), []
+
+                def polled():
+                    queued.set()
+                    return False
+
+                t = threading.Thread(target=lambda: got.append(self.slot.acquire(
+                    self.dir, "p", 3, take_all, 20, ["queued"], announce=False, stop=polled)))
+                t.start()
+                self.assertTrue(queued.wait(5))
+                # Two slots come free between two polls of the queue: they are the queue's, not the borrower's.
+                self.slot.release(full[0] + full[1])
+                self.assertEqual(self.borrow(), [])
+                self.slot.release(full[2])
+                t.join(10)
+                self.assertEqual(len(got), 1)
+                self.slot.release(got[0])
+                extra = self.borrow()
+                self.assertEqual(len(extra), 2, "the queue is over, so borrowing works again")
+                self.slot.release(extra)
+
+    def test_borrowing_leaves_no_descriptor_open_and_an_unusable_directory_lends_nothing(self):
+        before = self.open_fds()
+        self.slot.release(self.borrow())
+        full = [self.take3() for _ in range(3)]
+        self.assertEqual(self.borrow(), [])
+        for held in full:
+            self.slot.release(held)
+        self.assertEqual(self.borrow(d=self.dir / "nope"), [])
+        self.assertEqual(self.open_fds(), before)
+
+    def test_a_waiter_is_marked_before_it_sleeps_even_when_a_borrower_is_looking(self):
+        held = [self.take3() for _ in range(3)]
+        queue = self.slot.open_lock(self.dir / "p-queue.lock")
+        self.addCleanup(os.close, queue)
+        self.assertTrue(self.slot.try_lock(queue, fcntl.LOCK_EX))
+        with unittest.mock.patch.object(self.slot, "POLL_S", 3):
+            t = threading.Thread(target=lambda: self.slot.release(self.slot.acquire(
+                self.dir, "p", 3, False, 20, ["queued"], announce=False)))
+            t.start()
+            time.sleep(0.05)
+            fcntl.flock(queue, fcntl.LOCK_UN)
+            time.sleep(0.5)
+            self.slot.release(held[0])
+            self.assertEqual(self.borrow(), [], "the waiter slept without a mark and lost the slot")
+            t.join(10)
+        self.slot.release(held[1] + held[2])
+
+    def test_an_error_while_waiting_gives_back_what_was_already_taken(self):
+        one, before = self.take3(), self.open_fds()
+        real = self.slot.open_lock
+
+        for take_all, no in ((True, "queue"), (False, "queue"), (True, "p-1"), (False, "p-all")):
+            with self.subTest(take_all=take_all, no=no):
+                def refuse(path):
+                    if no in str(path):
+                        raise OSError(24, "Too many open files")
+                    return real(path)
+
+                full = [] if take_all else [self.take3(), self.take3()]
+                with unittest.mock.patch.object(self.slot, "open_lock", refuse), self.assertRaises(OSError):
+                    self.take3(take_all)
+                for held in full:
+                    self.slot.release(held)
+                self.assertEqual((self.open_fds(), self.busy()), (before, 1))
+        self.slot.release(one)
 
     def test_stop_ends_the_wait_before_max_wait(self):
         held = self.take(take_all=True)

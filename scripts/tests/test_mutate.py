@@ -15,8 +15,10 @@ import subprocess
 import sys
 import textwrap
 import threading
+import types
 import time
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from _gate_fakes import GATE, MUTATE, FIXTURES, Harness, go_replay, text_replay  # noqa: E402
@@ -1761,6 +1763,21 @@ class SlotPatienceTest(MutateHarness):
         runner, _ = self.runner(["SLOT-TIMEOUT"])
         m = mutate.load_manifest(self.manifest(self.go_block(test=f"{GO_TEST} --integ --run ^TestZZ --max-wait 5")))[0]
         self.assertEqual((runner.process(m)["result"], len(self.asked)), ("INVALID", 1))
+
+
+class OneSlotPerGoRunTest(MutateHarness):
+    """mutate.py counts one docker slot per Go run it starts beside another; gate.py must not borrow more for it."""
+
+    def test_a_go_run_is_never_sliced_unless_the_mutant_asks_for_every_package(self):
+        import mutate
+        runner = mutate.Runner(None, types.SimpleNamespace(root=str(self.wt)), self.fresh_out())
+        for test, want in (("go --integ --pkg ./internal/logger", 1), ("go --integ --pkg ./internal/logger --no-shard", 1),
+                           ("go --all", 0), ("fe --project frontend", 0), ("ai --repo /r", 0)):
+            with self.subTest(test), unittest.mock.patch.object(runner, "run_with_patience") as run:
+                runner.run_test(tuple(test.split()), "m1")
+                ns, argv = run.call_args[0]
+                self.assertEqual(argv.count("--no-shard"), want)
+                self.assertEqual(getattr(ns, "no_shard", False), bool(want))
 
 
 class KillersAloneTest(MutateHarness):

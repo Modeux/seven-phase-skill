@@ -914,6 +914,11 @@ class Runner:
         self.evidence.mkdir(parents=True, exist_ok=True)
         argv = list(test) + ["--tree", self.tree.root, "--out", str(self.evidence / f"{out_name}.out")]
         ns = gate.parse_args(argv)
+        # INVARIANT: one docker slot per run. JobGate counts what this process starts by that; a run that borrowed
+        # more would take the slot of the mutant beside it. Added here, not to `test`, which keys the baselines.
+        if ns.mode == "go" and not ns.all and not ns.no_shard:
+            argv.append("--no-shard")
+            ns = gate.parse_args(argv)
         docker = gate._docker_tests(ns) or ns.mode == "ai"
         filtered = bool(getattr(ns, NARROW_FILTER[ns.mode][0]))
         # WHY this order: a baseline holds other mutants back, and a subset finds out early who needs a whole run.

@@ -40,6 +40,7 @@ DEFAULT_POOL = "docker"
 DEFAULT_SLOTS = 3
 EX_TEMPFAIL = 75
 POLL_S = 1.0
+QUEUE_TRIES, QUEUE_RETRY_S = 50, 0.01
 # INVARIANT: a holder hands its command `pool:pid` entries here; inherited() believes one only while the slot files
 # show that pid holding the pool, so a dead holder or another DOCKERSLOT_DIR never counts. gate.py reads it too.
 HELD_ENV = "DOCKERSLOT_HELD"
@@ -128,12 +129,21 @@ def held_env(pool):
 def acquire(d, pool, slots, take_all, max_wait, cmd, stop=None, announce=True):
     """Return the held fds (release() them), or None after max_wait seconds or once stop() is true."""
     deadline = time.monotonic() + max_wait
-    gate = open_lock(d / f"{pool}-all.lock")
-    fds = [open_lock(d / f"{pool}-{i}.lock") for i in range(slots)]
+    gate, fds, queue = None, [], None
     announced = not announce
 
     def wait_once():
-        nonlocal announced
+        nonlocal announced, queue
+        if queue is None:
+            # INVARIANT: held shared for as long as this caller waits; borrow() reads it as "someone is queueing".
+            # A waiter shows nowhere else: it only looks at the slots once per POLL_S.
+            queue = open_lock(d / f"{pool}-queue.lock")
+        # WHY more than one try: borrow() holds it exclusively for a few milliseconds, and a waiter that went to
+        # sleep unmarked would lose the next free slot to another borrower. Taking it again while held is a no-op.
+        for _ in range(QUEUE_TRIES):
+            if try_lock(queue, fcntl.LOCK_SH):
+                break
+            time.sleep(QUEUE_RETRY_S)
         if not announced:
             busy = holders(d, pool, slots)
             print(f"dockerslot: waiting for {'all ' if take_all else ''}{pool} slot(s); "
@@ -150,28 +160,67 @@ def acquire(d, pool, slots, take_all, max_wait, cmd, stop=None, announce=True):
 
     # INVARIANT: every fd opened here is either returned or closed. gate.py takes slots several times in one
     # process, and flock is per open file: a leftover locked fd would make that process wait on itself.
-    if take_all:
-        # INVARIANT: the gate is taken exclusively before the slots, and single-slot callers need it
-        # shared to start — so a waiting --all blocks newcomers instead of starving behind them.
-        while not try_lock(gate, fcntl.LOCK_EX):
-            if not wait_once():
-                return give_up()
-        for fd in fds:
-            while not try_lock(fd, fcntl.LOCK_EX):
+    try:
+        gate = open_lock(d / f"{pool}-all.lock")
+        for i in range(slots):
+            fds.append(open_lock(d / f"{pool}-{i}.lock"))
+        if take_all:
+            # INVARIANT: the gate is taken exclusively before the slots, and single-slot callers need it
+            # shared to start — so a waiting --all blocks newcomers instead of starving behind them.
+            while not try_lock(gate, fcntl.LOCK_EX):
                 if not wait_once():
                     return give_up()
-            write_holder(fd, cmd)
-        return [gate] + fds
-    while True:
-        if try_lock(gate, fcntl.LOCK_SH):
             for fd in fds:
-                if try_lock(fd, fcntl.LOCK_EX):
-                    write_holder(fd, cmd)
-                    release([gate] + [x for x in fds if x != fd])
-                    return [fd]
-            fcntl.flock(gate, fcntl.LOCK_UN)
-        if not wait_once():
-            return give_up()
+                while not try_lock(fd, fcntl.LOCK_EX):
+                    if not wait_once():
+                        return give_up()
+                write_holder(fd, cmd)
+            return [gate] + fds
+        while True:
+            if try_lock(gate, fcntl.LOCK_SH):
+                for fd in fds:
+                    if try_lock(fd, fcntl.LOCK_EX):
+                        write_holder(fd, cmd)
+                        release([gate] + [x for x in fds if x != fd])
+                        return [fd]
+                fcntl.flock(gate, fcntl.LOCK_UN)
+            if not wait_once():
+                return give_up()
+    except BaseException:
+        release(([] if gate is None else [gate]) + fds)
+        raise
+    finally:
+        if queue is not None:
+            os.close(queue)
+
+
+def borrow(d, pool, slots, want, cmd):
+    """Up to `want` more slots for a caller that already holds one, as fds to release(); [] rather than ever wait."""
+    # INVARIANT: only slots nobody is waiting for. The queue file refuses while any caller waits, the all-lock
+    # while a full run waits or runs; both are asked before a slot is touched. Anything unreadable lends nothing.
+    asked, got = [], []
+    try:
+        asked.append(open_lock(d / f"{pool}-queue.lock"))
+        if not try_lock(asked[0], fcntl.LOCK_EX):
+            return []
+        asked.append(open_lock(d / f"{pool}-all.lock"))
+        if not try_lock(asked[1], fcntl.LOCK_SH):
+            return []
+        for i in range(slots):
+            if len(got) >= want:
+                break
+            fd = open_lock(d / f"{pool}-{i}.lock")
+            if try_lock(fd, fcntl.LOCK_EX):
+                got.append(fd)
+                write_holder(fd, cmd)
+            else:
+                os.close(fd)
+        return got
+    except OSError:
+        release(got)
+        return []
+    finally:
+        release(asked)
 
 
 def sweep(moment):

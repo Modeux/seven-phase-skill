@@ -59,6 +59,22 @@ if c.get("file"):
     sys.stdout.write(open(c["file"], encoding="utf-8").read())
 if c.get("text"):
     sys.stdout.write(c["text"])
+if c.get("tests"):
+    # A test binary behind `go tool test2json`: plays the names its -test.run/-test.skip leave, but those in "drop".
+    import re
+    flag = {n: argv[argv.index(n) + 1] for n in ("-p", "-test.run", "-test.skip") if n in argv}
+    only, skip, red = flag.get("-test.run"), flag.get("-test.skip"), False
+    for t, secs in c["tests"].items():
+        if (only and not re.search(only, t)) or (skip and re.search(skip, t)) or t in c.get("drop", []):
+            continue
+        end = "fail" if t in c.get("red", []) else "pass"
+        red = red or end == "fail"
+        print(json.dumps({"Action": "run", "Package": flag["-p"], "Test": t}))
+        print(json.dumps({"Action": end, "Package": flag["-p"], "Test": t, "Elapsed": secs}))
+    if red:
+        print(json.dumps({"Action": "output", "Package": flag["-p"], "Output": "FAIL\n"}))
+    print(json.dumps({"Action": "fail" if red else "pass", "Package": flag["-p"], "Elapsed": 1.0}))
+    c = dict(c, rc=int(red))
 sys.stdout.flush()
 if c.get("sleep"):
     time.sleep(c["sleep"])

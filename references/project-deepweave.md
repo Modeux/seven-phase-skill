@@ -8,7 +8,7 @@
 **跑測試一律走 `gate.py`，不要手打 `go test`／`ng test`／`docker run`**（它處理 GOROOT、`-tags integration`、Docker 槽位、逾時、ai 的一次性容器與掛載點，輸出判定一行就讀完）：
 ```
 python3 ~/.claude/skills/seven-phase/scripts/gate.py go --tree T --pkg ./internal/x [--pkg ...] [--run NAME ...] [--integ] [--race] [--build|--vet [--tags T]] [--overlay F] [--timeout D]
-gate.py go --tree T --all [--no-shard]                         # 全量整合：拿全部 Docker 槽位，背景跑（約 280 秒；見「全量整合分片」）
+gate.py go --tree T --all [--no-shard]                         # 全量整合：拿全部 Docker 槽位，背景跑（約 380 秒；見「Go 整合分片」）
 gate.py fe --tree T --project frontend|admin [--include PATH]  # 片收件不帶 --include，跑整包（frontend 約 22,900 支、單跑約 200 秒；全機一次一趟，見「前台測試排隊」）
 gate.py fe-build --tree T --project frontend|admin
 gate.py ai --tree T --repo <主 checkout> [--kind pytest|ruff|mypy] [PATH ...]
@@ -26,7 +26,13 @@ gate.py --await OUT [--await-max 秒]                           # 等背景跑�
 - **`--run`** 可重複；同一個 `--run` 裡有 `|` 是工具錯誤，改寫成 `--run A --run B`。只命中被略過的測試、或點名的那支被略過，都是 NO-TESTS；整包閘的部分 skip 仍可綠，只看第一行 `skip=N`。
 - **`--tags`**：`--vet --tags smoke`、`--build --tags smoke` 編譯其他 tag 後面的檔案；其他組合是工具錯誤（`--integ` 有自己的 tag）。
 - 樹上有沒還原的 mutate 時 gate 直接工具錯誤，訊息印 `mutate.py --tree T --recover`。
-- **全量整合分片**：`go --all`（不帶 `--pkg`／`--run`）把 `./cmd/server` 切 4 片、`./internal/worker` 切 3 片，各用一顆 `go test -c` 的執行檔跑，其餘套件一條 `go test -p <CPU 數-7>`；輸出多一行 `sliced: …`、summary 多 `shards`，`cmd` 仍是不分片的那條。主 checkout 量到 276 秒對不分片 668 秒，通過／失敗／略過數、失敗名單、各套件測試數全同，docker 記憶體高點相當（8.4 對 8.3 GiB）。懷疑分片造成的紅：同一棵樹加 `--no-shard` 重跑對照。CPU 少於 11 顆或樹裡沒有那兩個套件時自動不分片。Go 整合測試的 Docker 槽由 `gate.py` 自己拿：`seconds` 與 `-timeout` 從拿到槽起算，等過槽多一行 `docker slot: waited Ns`（summary 的 `slot_wait`）。
+- **Go 整合分片**（名單＝`gate.py` 的 `GO_SHARDS`：`./cmd/server`、`./internal/worker`、`./internal/dwelling`；`--no-shard` 關掉）：
+  - 全量 `go --all`（不帶 `--pkg`／`--run`）：名單上的切 4／3／3 片，各用一顆 `go test -c` 的執行檔跑，其餘套件一條 `go test -p <CPU 數-10>`、長的先跑。實測約 380 秒對不分片約 860 秒，記憶體高點相同（8.4 GiB）。
+  - 單跑 `--integ --pkg <名單上的一個>`（不帶 `--run`）：照舊排 1 個槽，拿到後再借最多 2 個**空著而且沒人在排**的槽，拿到幾個切幾片，每片跑完就還。3 個槽都空時 `cmd/server` 約 230–270 秒（不分片約 645）、`internal/dwelling` 約 275 秒（不分片約 770）。多個 `--pkg`、帶 `--run`、包在 `dockerslot.py` 裡、`mutate.py` 跑的一律不分片。
+  - 每片都要跑完、列出來的測試每支都要有片跑到、每個套件都要有回報，少一個就是 INCOMPLETE；一片超過 `-timeout` 再加 60 秒還沒結束會被停掉，也是 INCOMPLETE。輸出 `sliced: …`（summary 的 `shards`；`cmd` 仍是不分片的那條）；不只一段時多一行 `time: queued／ran／last alone`（最後一段獨跑很久＝切得不勻，或有套件該切）。列不出套件或測試名時照跑、不分片，並印 `not sliced: …`／`<套件> ran as one slice: …` 說原因。中途死掉（panic、`os.Exit`、逾時）的趟次，分片與不分片都是 INCOMPLETE，但 pass／fail 數不能互比。
+  - **加新套件進名單**：輸出點名「該切而還沒切」（單一套件 ≥300 秒）時，先在 skill 的副本把它加進 `GO_SHARDS`，用副本的 `gate.py` 對沒人動的一棵樹跑一趟 `--no-shard`、三趟分片（各帶一個固定種子：`--shuffle 11`、`222`、`3333`），`gocmp.py` 全同才加進正式的。靠前一支測試鋪資料的套件分片會紅，或反過來把紅藏住。
+  - 懷疑分片造成的紅或綠：同一棵樹加 `--no-shard` 重跑，兩份 `--out` 給 `gocmp.py`。有差先分清是分片造成還是那支本來就時好時壞：`tx.py list --days 60 --all-worktrees --result-grep '<測試名>'` 看它不分片時紅過沒有，再用出事那一片的測試名單（`--out` 檔那一段的 `=== RUN`）單獨重播 3 次。重播會紅、或不分片從沒紅過＝把那個套件移出名單；否則記下來，再補跑一趟對照。
+- Go 整合測試的 Docker 槽由 `gate.py` 自己拿（單跑最多等 600 秒：別人分片時會佔滿 3 個槽，到第一片結束約 4.5 分）：`seconds` 與 `-timeout` 從拿到槽起算，等過槽多一行 `docker slot: waited Ns`（summary 的 `slot_wait`）。
 - **測試容器自動清**：`gate.py go --integ／--all` 跑前、跑後各清一次殘留的 testcontainers（輸出一行 `docker: cleaned N leftover testcontainers`；被中斷、紅、等不到槽位也照清），自己這次起的在 `go test` 結束的當下就算殘留，不等 Ryuk。`gate.py ai`／`lint` 被逾時或訊號停掉時，回收自己起的那顆容器（`docker run --rm` 的 client 被殺，容器會繼續跑）。`dockerslot.py --` 手包的指令同樣跑前跑後清。
   - 殘留的判法（`scripts/_dockerclean.py`）：已 dead／exited；或容器標籤上的 session id 對不回任何活著的行程（起它的 `go test` 已結束）；判不了擁有者的才看年齡，超過 50 分鐘算。**對得回活著的 `go test` 就不動，不管多老**——別的 session 正在跑的整合測試不會被清掉。沒標 `org.testcontainers=true` 的容器（dev stack、compose）從不列入。
   - 擁有者判法只認驗過的 testcontainers-go 版本（`VERIFIED_GO`，目前 0.41.0）與 macOS。repo 升版後 `gate.py clean-docker` 會印 `note: testcontainers-go <版本> is not in VERIFIED_GO`、退回只看年齡；驗法：整合測試正在跑的時候另開一條跑 `gate.py clean-docker`，那次的容器算在 `kept=`（不在 `found=`）才把新版號加進去。
