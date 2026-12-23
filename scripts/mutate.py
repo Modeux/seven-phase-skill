@@ -2,7 +2,7 @@
 """Prove tests catch bugs: apply each mutation, run its gate, restore, and report KILLED/SURVIVED/INVALID.
 
 Usage:
-  python3 mutate.py --tree T --manifest M.txt --out RUN.out [--only NAME ...] [--allow-main] [--no-baseline]
+  python3 mutate.py --tree T --manifest M.txt --out RUN.out [--only NAME ...] [--jobs N] [--allow-main] [--no-baseline]
   python3 mutate.py --tree T --recover [--force] [--out RUN.out]
   python3 mutate.py --await RUN.out [--await-max SECONDS]
 
@@ -20,7 +20,7 @@ Manifest (or .json: {"test": "...", "mutations": [{"name","desc","test","narrow"
 `test:` is gate.py arguments without --tree/--out/--expect/--label/--help: go test, fe or ai pytest only, since
 --build, --vet, ruff and mypy run no tests. A mutation may have several file blocks; paths are relative to the tree.
 Use .json when the text contains a bare ======= line. A name may not hold a slash or backslash, start with a dot, end in .narrow
-or be baseline-N: it names files in <out>.d/.
+or .confirm, or be baseline-N: it names files in <out>.d/.
 
 Result: RED = KILLED; GREEN or RED-KNOWN = SURVIVED; BUILD-FAIL, NO-TESTS, INCOMPLETE, a tool error, an `old`
 that does not occur exactly once, a file edited after planning, a pytest failure naming SyntaxError, IndentationError,
@@ -54,6 +54,24 @@ the mutation's `narrow result:` and `result` lines say which, and only the first
 gate.py wants a test in every package a command names, so a go narrow: that matches none in one of several --pkg
 could never decide; it is a tool error before anything runs, naming the packages.
 
+A kill that only an unfiltered `test:` made (no narrow:, a subset that missed it, or a subset no longer trusted) is
+repeated once with just the tests that failed, or as it was when their names do not say how to run them; if none of
+them fails again the mutant is INVALID, since a test that failed by chance on a busy machine proves nothing. The
+evidence line is `rerun of the killers alone:`.
+
+A frontend kill, by a subset too, in a run where any test hit vitest's own time limit (`Test timed out in 5000ms`) is
+repeated the same way, on the same command when that has a filter, and only the tests that fail both times are its
+killers. None left: INVALID with `killed only in a run where tests timed out`, which is no verdict; rerun it with --only.
+
+Go overlay mutants run --jobs at a time (default 2); a baseline and the first-kill rerun are still shared and still come
+first, so the results are those of a serial run. Mutants written into the tree run one by one, before the overlay ones.
+While another process waits for a docker slot this run starts no second docker job, and inside a dockerslot.py wrapper
+that holds one slot it runs one at a time.
+
+No slot: a run that gets none keeps trying for 30 minutes (an explicit --max-wait in `test:` is taken as it is). Then
+that mutant is INVALID with `not run: no slot in Ns`, and later ones run only if a slot is free by then. A baseline that
+got no slot is not a red baseline: the next mutant tries it again.
+
 Go files under a go test use -overlay: the tree is never written, so this works on any tree and alongside other
 overlay runs. Everything else is written into the tree, run, and restored, which is refused on the main checkout
 without --allow-main. A run holding the tree (shared for overlay-only, exclusive otherwise) makes a conflicting one
@@ -82,9 +100,13 @@ was killed or crashed prints `MUTATE AWAIT-ENDED` (exit 2) and is never read as 
 """
 import argparse
 import collections
+import concurrent.futures
+import contextlib
 import fcntl
 import fnmatch
 import hashlib
+import heapq
+import itertools
 import json
 import os
 import pathlib
@@ -95,6 +117,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 
@@ -112,17 +135,27 @@ NARROW_FILTER = {"go": ("run", "--run"), "fe": ("include", "--include"), "ai": (
 PYTEST_NORECURSE = ("*.egg", ".*", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}", "__pycache__")
 PYTEST_CONFIG_RE = re.compile(r"^\s*(norecursedirs|python_files|addopts|testpaths)\s*=\s*(.*)$", re.M)
 FE_LITERAL_RE = re.compile(r"[A-Za-z0-9_./-]+")
-RESERVED_NAME_RE = re.compile(r"baseline-\d+|.*\.narrow|\..*|.*[/\\].*")
+RESERVED_NAME_RE = re.compile(r"baseline-\d+|.*\.(?:narrow|confirm)|\..*|.*[/\\].*")
 FORBIDDEN_TEST_FLAGS = ("--tree", "--out", "--expect", "--label")
 EVIDENCE_CAP = 256 * 1024
 MAX_ROWS = 25
 LOCK_NAME = "mutate.lock"
 GO_TEST_FUNC_RE = re.compile(r"^func ((?:Test|Example|Fuzz)\w*)\(", re.M)
+# WHY fe alone: of 1,787 recorded go kills only two were time limits throughout, and both mutants changed a deadline. Of
+# 2,208 frontend ones 8 held a timeout, one of them a synchronous test that took 9 s on a busy machine (12-22).
+FE_TIME_LIMIT_RE = re.compile(r"(?:\w*Error: )?(?:Test|Hook) timed out in \d+ms")
 LOAD_ERROR_RE = re.compile(r"\b(SyntaxError|IndentationError|ImportError|ModuleNotFoundError)\b")
 TEMP_PREFIX = ".mutate-tmp-"
 # WHY: macOS Docker Desktop bind mounts can serve new content with the old length right after a host write;
 # a mutant truncated that way fails as a syntax error, which would read as INVALID rather than as the real result.
 BIND_SETTLE_DEFAULT_S = 3
+# WHY 2: every session on the machine shares 3 docker slots. 38 recorded mutants took 34 min one at a time, 16.4 min two
+# at a time and 15.7 min three at a time, and three left no slot for anyone else (12-22).
+DEFAULT_JOBS = 2
+# WHY: as long as gate.py's --all waits. One full run holds every slot for longer than a single run's 300 s, and giving
+# up then once voided 18 mutants at a stroke (12-22).
+SLOT_PATIENCE_DEFAULT_S = 1800
+YIELD_POLL_S = 1.0
 # WHY this narrow: a warning that fires on every package gets ignored (cmd/server alone has dozens of tests that
 # parse some source file). os.ReadFile counts only with a .go name on the same line; alone it is mostly testdata
 # readers. A reader is reported only when it names the mutated file or walks a directory (DISK_WALK_RE).
@@ -140,6 +173,57 @@ Attempt = collections.namedtuple("Attempt", "result killers reason s ran refused
 
 class RestoreConflict(Exception):
     pass
+
+
+def _others_queue_for_docker():
+    """True while another process waits for a docker slot."""
+    # INVARIANT: dockerslot.acquire keeps <pool>-all.lock open for as long as it waits, and closes it once it holds one
+    # slot. If that changes, this reads as "nobody waits" and the second job stops giving way.
+    lock = gate.dockerslot.slot_dir() / f"{gate.dockerslot.DEFAULT_POOL}-all.lock"
+    try:
+        r = subprocess.run(["lsof", "-t", str(lock)], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        # WHY: giving way is a courtesy; without lsof the run still holds at most --jobs slots.
+        return False
+    return any(pid != str(os.getpid()) for pid in r.stdout.split())
+
+
+class JobGate:
+    """Lets n gate runs go at a time, smallest order first."""
+
+    def __init__(self, n, others_queue=_others_queue_for_docker):
+        self.n = n
+        self.others_queue = others_queue
+        self.cv = threading.Condition()
+        self.waiting = []
+        self.serial = itertools.count()
+        self.running = 0
+        self.docker = 0
+
+    @contextlib.contextmanager
+    def job(self, order, docker):
+        with self.cv:
+            me = (order, next(self.serial))
+            heapq.heappush(self.waiting, me)
+            while not self._may_start(me, docker):
+                self.cv.wait(YIELD_POLL_S)
+            heapq.heappop(self.waiting)
+            self.running += 1
+            self.docker += docker
+            self.cv.notify_all()
+        try:
+            yield
+        finally:
+            with self.cv:
+                self.running -= 1
+                self.docker -= docker
+                self.cv.notify_all()
+
+    def _may_start(self, me, docker):
+        if self.running >= self.n or self.waiting[0] != me:
+            return False
+        # INVARIANT: only a second docker job gives way. The first always starts, or a busy machine would starve the run.
+        return not (docker and self.docker and self.others_queue())
 
 
 class _Parser(argparse.ArgumentParser):
@@ -748,6 +832,10 @@ def _overlay_blind_text(readers):
             "Prove such a guard on a real-file copy of the tree.")
 
 
+def _no_slot(s):
+    return f"not run: no slot in {s['slotless_s']}s ({(s['reasons'] or ['gave up waiting'])[0]})"
+
+
 def _pytest_load_error(s):
     """The line showing a pytest failure was the mutant failing to load, or None."""
     if s["mode"] != "ai":
@@ -760,8 +848,47 @@ def _pytest_load_error(s):
     return next((gate._short(x) for x in lines if LOAD_ERROR_RE.search(x)), None)
 
 
+def _new_failures(s):
+    new = (s.get("known_red") or {}).get("new")
+    return [f for f in s["failures"] if new is None or f["name"] in new]
+
+
+def _timed_out(s):
+    """The tests that newly failed in gate summary s by running into vitest's time limit."""
+    if s["mode"] != "fe":
+        return []
+    return [f["name"] for f in _new_failures(s) if f["lines"] and FE_TIME_LIMIT_RE.match(f["lines"][0])]
+
+
+def _killers_alone(test, s):
+    """`test`, which has no filter, cut down to the tests that newly failed in gate summary s; None when their names do
+    not say how to run them."""
+    failures = _new_failures(s)
+    names = [f["name"] for f in failures]
+    if not names:
+        return None
+    if test[0] == "fe":
+        specs = sorted({n.split(" > ", 1)[0] for n in names})
+        return list(test) + [a for x in specs for a in ("--include", x)] if all(x.endswith(".spec.ts") for x in specs) else None
+    if test[0] == "ai":
+        return list(test) + sorted({n.split("[", 1)[0] for n in names}) if all("::" in n for n in names) else None
+    module = gate._go_module(os.path.join(s["tree"], "backend-golang"))
+    pkgs = sorted({gate._package_key(f["pkg"], module) for f in failures})
+    keep, i = [], 0
+    while i < len(test):
+        if test[i] == "--pkg":
+            i += 1
+        elif test[i] == "--all":
+            keep.append("--integ")
+        elif test[i] != "--no-shard" and not test[i].startswith("--pkg="):
+            keep.append(test[i])
+        i += 1
+    return (keep + [a for p in pkgs for a in ("--pkg", p)]
+            + [a for n in sorted({n.split("/", 1)[0] for n in names}) for a in ("--run", f"^{n}$")])
+
+
 class Runner:
-    def __init__(self, args, tree, out):
+    def __init__(self, args, tree, out, jobs=1):
         self.args = args
         self.tree = tree
         self.out = out
@@ -771,25 +898,69 @@ class Runner:
         self.distrust = set()
         self.known_red = {}
         self.disk_reader_cache = {}
-        self.rows = []
         self.stop = None
         self.fatal = None
+        self.jobs = JobGate(jobs)
+        self.mu = threading.Lock()
+        self.locks = {}
+        self.baseline_names = itertools.count()
+        self.slotless = {}
+
+    def lock_for(self, kind, test):
+        with self.mu:
+            return self.locks.setdefault((kind, tuple(test)), threading.Lock())
 
     def run_test(self, test, out_name):
         self.evidence.mkdir(parents=True, exist_ok=True)
         argv = list(test) + ["--tree", self.tree.root, "--out", str(self.evidence / f"{out_name}.out")]
-        return gate.run_gate(argv)
+        ns = gate.parse_args(argv)
+        docker = gate._docker_tests(ns) or ns.mode == "ai"
+        filtered = bool(getattr(ns, NARROW_FILTER[ns.mode][0]))
+        # WHY this order: a baseline holds other mutants back, and a subset finds out early who needs a whole run.
+        order = (docker, 0 if out_name.startswith("baseline-") else 1 if filtered else 2)
+        with self.jobs.job(order, docker):
+            return self.run_with_patience(ns, argv)
+
+    def run_with_patience(self, ns, argv):
+        """gate.run_gate, trying again for a slot until this run has had none for SLOT_PATIENCE seconds on end."""
+        plan = gate.slot_plan(ns)
+        pool, slots = plan[:2] if plan else (gate.dockerslot.DEFAULT_POOL,
+                                             int(os.environ.get("DOCKERSLOT_SLOTS") or gate.dockerslot.DEFAULT_SLOTS))
+        patience = float(os.environ.get("MUTATE_SLOT_PATIENCE_S", SLOT_PATIENCE_DEFAULT_S))
+        began = time.monotonic()
+        while True:
+            since, last = self.slotless.get(pool, (None, None))
+            # WHY: without this every later mutant would wait a full turn of its own on a machine that has no slot.
+            if since is not None and time.monotonic() - since >= patience:
+                d = gate.dockerslot.slot_dir()
+                if len(gate.dockerslot.holders(d, pool, slots)) >= slots:
+                    return last
+            s = gate.run_gate(argv)
+            if s["verdict"] != "SLOT-TIMEOUT":
+                self.slotless.pop(pool, None)
+                return s
+            since = since if since is not None else began
+            s = {**s, "slotless_s": round(time.monotonic() - since)}
+            self.slotless[pool] = (since, s)
+            if self.stop or getattr(ns, "max_wait", None) or time.monotonic() - since >= patience:
+                return s
 
     def baseline(self, test):
         key = tuple(test)
-        if key not in self.baselines:
+        with self.lock_for("baseline", test):
+            if key in self.baselines:
+                return self.baselines[key]
             try:
-                s = self.run_test(test, f"baseline-{len(self.baselines)}")
-                ok = s["verdict"] in ("GREEN", "RED-KNOWN")
-                self.baselines[key] = (ok, f"baseline {s['verdict']} before any mutation: {s['out']}")
+                s = self.run_test(test, f"baseline-{next(self.baseline_names)}")
             except ToolError as e:
                 self.baselines[key] = (False, f"baseline tool error: {e}")
-        return self.baselines[key]
+                return self.baselines[key]
+            if s["verdict"] == "SLOT-TIMEOUT":
+                # INVARIANT: never cached. It says nothing about the tests, and a cached one voids every later mutant.
+                return False, _no_slot(s)
+            ok = s["verdict"] in ("GREEN", "RED-KNOWN")
+            self.baselines[key] = (ok, f"baseline {s['verdict']} before any mutation: {s['out']}")
+            return self.baselines[key]
 
     def result_from(self, s):
         verdict = s["verdict"]
@@ -804,6 +975,8 @@ class Runner:
             return "KILLED", s["failed"], ""
         if verdict in ("GREEN", "RED-KNOWN"):
             return "SURVIVED", [], f"gate {verdict}"
+        if verdict == "SLOT-TIMEOUT":
+            return "INVALID", [], _no_slot(s)
         build = [x for x in s["build"] if not x.startswith("#")]
         detail = (build + s["incomplete"] + s["no_tests"] + [""])[0]
         return "INVALID", [], f"gate {verdict}: {detail}"
@@ -938,49 +1111,97 @@ class Runner:
         # subtest's rollup (gate.parse_go_stream), so the subset can kill where test: cannot see it.
         return "subset kill only by parents of known-red tests (" + ", ".join(f"{k} > {n}" for k, n in parents.items()) + ")"
 
+    def by_test_line(self, m, entries, row, vouched=False):
+        """test:'s Attempt, settled. vouched: a subset killed this mutant already."""
+        a = self.attempt(m, entries, m.test, m.name)
+        return self.settle(m, entries, row, a, m.test, m.name, m.whole and not vouched)
+
+    def settle(self, m, entries, row, a, test, name, doubtful):
+        """Attempt a of `test`, or INVALID when a is a kill that has to happen again and does not. That is a doubtful one
+        (nothing but an unfiltered test: made it) and one from a run where a test timed out."""
+        if a.result != "KILLED" or not a.s:
+            return a
+        slow = _timed_out(a.s)
+        if not (slow or doubtful):
+            return a
+        # WHY `or test`: failures whose names say no way to run them alone still have to happen again, in the same command.
+        alone = (_killers_alone(test, a.s) if m.whole and test == m.test else None) or test
+        again = self.attempt(m, entries, alone, name + ".confirm")
+        row.update(confirm=again.result, confirm_reason=again.reason)
+        # WHY the top-level name for go: its subtests may fail in another order or stop earlier the second time.
+        def key(k):
+            return k.split("/", 1)[0] if m.test[0] == "go" else k
+        new, failed_again = {f["name"] for f in _new_failures(a.s)}, {key(k) for k in again.killers}
+        twice = [k for k in a.killers if k in new and key(k) in failed_again]
+        if again.result == "KILLED" and twice:
+            if not slow:
+                return a
+            # WHY every single one has to repeat, not just the timed-out ones: what a slow test leaves behind can fail
+            # the next test on an assertion.
+            once = [k for k in a.killers if k not in twice]
+            if once:
+                row["confirm_reason"] = f"failed only the first time: {', '.join(once[:3])}"
+            return a._replace(killers=twice)
+        # WHY INVALID and not SURVIVED: a test that needs the others to fail, or that the mutant hangs now and then, is a
+        # real catch, one that failed by chance is not, and this run cannot tell them apart.
+        why = again.reason if again.result == "INVALID" else "they did not fail again"
+        where = "a run where tests timed out" if slow else "the whole run"
+        how = "run again" if slow or alone is test else "run alone"
+        return Attempt("INVALID", [], f"killed only in {where}, by {', '.join(a.killers[:3])}; {how}: {why}", a.s, True, False)
+
     def decide(self, m, entries, row):
         """(the Attempt that decides this mutant, whether a subset ran): the subset's when it stands, else test:'s."""
         if not m.narrow:
-            return self.attempt(m, entries, m.test, m.name), False
+            return self.by_test_line(m, entries, row), False
         key = tuple(m.test)
         if key in self.distrust:
             row["narrow_skipped"] = True
-            return self.attempt(m, entries, m.test, m.name), False
-        subset = self.attempt(m, entries, m.narrow, m.name + ".narrow")
+            return self.by_test_line(m, entries, row), False
+        name = m.name + ".narrow"
+        subset = self.settle(m, entries, row, self.attempt(m, entries, m.narrow, name), m.narrow, name, False)
         row.update(narrow_result=subset.result, narrow_reason=subset.reason,
                    narrow_out=subset.s["out"] if subset.s else None)
         if subset.ran and _subset_decided(subset):
             masked = self.masked_kill(m.test, subset.killers) if subset.result == "KILLED" else None
             if masked:
                 row["narrow_reason"] = masked
-            elif subset.result != "KILLED" or key in self.checked:
+            elif subset.result != "KILLED":
                 return subset, True
             else:
                 # INVARIANT: test: runs at least one subset-killed mutant itself and its result decides, INVALID
                 # included: a test: never seen to kill (its baseline red, the rerun broken or interrupted) cannot be
                 # vouched for by its subset. Only a verdict counts as checked, and a SURVIVED shows the subset
-                # argument failing for this test:, so its later mutants skip the subset.
-                check = self.attempt(m, entries, m.test, m.name)
-                row.update(narrow_check=check.result, narrow_check_reason=check.reason)
-                if check.result in ("KILLED", "SURVIVED"):
-                    self.checked.add(key)
-                if check.result == "SURVIVED":
-                    self.distrust.add(key)
-                return check, True
+                # argument failing for this test:, so its later mutants skip the subset. One mutant at a time: the
+                # others wait here for its verdict instead of standing on a subset nobody has vouched for yet.
+                with self.lock_for("check", m.test):
+                    if key not in self.checked:
+                        check = self.by_test_line(m, entries, row, vouched=True)
+                        row.update(narrow_check=check.result, narrow_check_reason=check.reason)
+                        if check.result == "SURVIVED":
+                            self.distrust.add(key)
+                        if check.result in ("KILLED", "SURVIVED"):
+                            self.checked.add(key)
+                        return check, True
+                if key not in self.distrust:
+                    return subset, True
+                # WHY the reset: a serial run would never have tried this subset, and the counts must read the same.
+                row.update(narrow_result=None, narrow_reason="", narrow_out=None, narrow_skipped=True)
+                return self.by_test_line(m, entries, row), True
         if self.stop or self.fatal:
             # INVARIANT: a subset that has not decided is no verdict, so an interrupt here never leaves its SURVIVED.
             why = self.stop or "earlier restore failed"
             reason = f"interrupted before test: decided ({why}); subset: {subset.result}"
             return Attempt("INVALID", [], reason, None, False, False), subset.ran
         row["fell_back"] = True
-        return self.attempt(m, entries, m.test, m.name), subset.ran
+        return self.by_test_line(m, entries, row), subset.ran
 
     def process(self, m):
         row = {"name": m.name, "desc": m.desc, "test": " ".join(shlex.quote(x) for x in m.test), "hunks": m.hunks,
                "result": "INVALID", "killed_by": [], "reason": "", "gate_verdict": None, "gate_out": None, "shas": [],
                "warn": "", "narrow": " ".join(shlex.quote(x) for x in m.narrow[len(m.test):]) if m.narrow else "",
                "narrow_result": None, "narrow_reason": "", "narrow_out": None, "fell_back": False, "narrow_check": None,
-               "narrow_check_reason": "", "narrow_skipped": False, "unnarrowed": bool(m.whole and not m.narrow)}
+               "narrow_check_reason": "", "narrow_skipped": False, "unnarrowed": bool(m.whole and not m.narrow), "confirm": None,
+               "confirm_reason": ""}
         if self.stop or self.fatal:
             row["reason"] = f"not run: {self.stop or 'earlier restore failed'}"
             return row
@@ -1120,6 +1341,8 @@ def _evidence_section(r):
         if r.get("narrow_check_reason"):
             line += f" ({r['narrow_check_reason']})"
         lines.append(line)
+    if r["confirm"]:
+        lines.append(f"rerun of the killers alone: {r['confirm']}" + (f" ({r['confirm_reason']})" if r["confirm_reason"] else ""))
     if r["killed_by"]:
         lines.append("killed by: " + ", ".join(r["killed_by"]))
     if r["reason"]:
@@ -1154,10 +1377,10 @@ def _write_evidence(out, rows, runner, planned, done=False):
     summary = {
         "killed": c["KILLED"], "survived": c["SURVIVED"], "invalid": c["INVALID"], "exit": code, "out": str(out),
         "tree": runner.tree.root, "interrupted": runner.stop, "restore_error": runner.fatal,
-        "planned": planned, "done": done, "only": only,
+        "planned": planned, "done": done, "only": only, "jobs": runner.jobs.n,
         "mutations": [{k: r[k] for k in ("name", "desc", "test", "result", "killed_by", "reason", "gate_verdict", "gate_out", "warn",
                                          "narrow", "narrow_result", "narrow_reason", "narrow_out", "fell_back", "narrow_check",
-                                         "narrow_check_reason", "narrow_skipped", "unnarrowed")}
+                                         "narrow_check_reason", "narrow_skipped", "unnarrowed", "confirm", "confirm_reason")}
                       for r in rows],
     }
     pathlib.Path(str(out) + ".summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -1194,7 +1417,43 @@ def run(args):
         raise
 
 
+def _job_count(asked):
+    ds = gate.dockerslot
+    slots = int(os.environ.get("DOCKERSLOT_SLOTS") or ds.DEFAULT_SLOTS)
+    # INVARIANT: runs inside a wrapper reuse its slot and take none, so a second job there would run on no slot at all.
+    return 1 if ds.inherited(ds.DEFAULT_POOL, ds.slot_dir(), slots) == "one" else asked
+
+
+def _process_all(runner, mutations, report):
+    """Every mutation's row, in manifest order; report(rows so far) after each one."""
+    rows = {}
+
+    def finished(i, row):
+        rows[i] = row
+        report([rows[k] for k in sorted(rows)])
+
+    together = [i for i, m in enumerate(mutations) if _use_overlay(m)] if runner.jobs.n > 1 else []
+    # INVARIANT: a mutant written into the tree is never there while an overlay run compiles the same tree.
+    for i in sorted(set(range(len(mutations))) - set(together)):
+        finished(i, runner.process(mutations[i]))
+    if together:
+        # WHY a thread each: one that waits for a shared baseline or check must not use up a job (JobGate counts those).
+        with concurrent.futures.ThreadPoolExecutor(len(together)) as pool:
+            todo = {pool.submit(runner.process, mutations[i]): i for i in together}
+            try:
+                for f in concurrent.futures.as_completed(todo):
+                    finished(todo[f], f.result())
+            except BaseException as e:
+                # WHY: leaving the pool waits for every thread, so the rest have to be told to stop first.
+                runner.stop = runner.stop or f"stopped by {type(e).__name__}"
+                gate.request_stop(runner.stop)
+                raise
+    return [rows[i] for i in sorted(rows)]
+
+
 def _run(args, out):
+    if args.jobs < 1:
+        raise ToolError(f"--jobs must be at least 1, got {args.jobs}")
     tree = Tree(args.tree)
     mutations = load_manifest(args.manifest)
     if args.only:
@@ -1225,7 +1484,7 @@ def _run(args, out):
     if stale.exists():
         stale.unlink()
 
-    runner = Runner(args, tree, out)
+    runner = Runner(args, tree, out, _job_count(args.jobs))
 
     def on_signal(signum, _frame):
         # INVARIANT: only set flags here. Raising would let a signal land between the mutation and its
@@ -1236,10 +1495,7 @@ def _run(args, out):
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, on_signal)
 
-    rows = []
-    for m in mutations:
-        rows.append(runner.process(m))
-        _write_evidence(out, rows, runner, len(mutations))
+    rows = _process_all(runner, mutations, lambda done: _write_evidence(out, done, runner, len(mutations)))
     summary = _write_evidence(out, rows, runner, len(mutations), done=True)
     print("\n".join(_report_lines(summary)))
     return summary["exit"]
@@ -1301,6 +1557,7 @@ def main(argv=None):
     ap.add_argument("--manifest")
     ap.add_argument("--out")
     ap.add_argument("--only", action="append", default=[])
+    ap.add_argument("--jobs", type=int, default=DEFAULT_JOBS, help=f"Go overlay mutants run at a time (default {DEFAULT_JOBS})")
     ap.add_argument("--allow-main", dest="allow_main", action="store_true")
     ap.add_argument("--no-baseline", dest="no_baseline", action="store_true")
     ap.add_argument("--recover", action="store_true")

@@ -7,7 +7,7 @@
 
 ## 2. 準備審查對象（凍結快照）
 1. `scripts/mkpatch.py` 產 `change*.patch`、`baseline.sha256`、`files.txt`（排除無關的任務目錄與 `tmp/`）。
-2. `scripts/mkworktree.py` 建 **唯讀快照**（所有 lane 的 file:line 以它為準），突變一律 `scripts/mutate.py`：Go 走 overlay，直接在快照上跑、不碰樹；前端或 Python 才要另建一棵**突變樹**，指定唯一 writer（通常 pr-test-analyzer）。
+2. `scripts/mkworktree.py` 建 **唯讀快照**（所有 lane 的 file:line 以它為準），突變一律 `scripts/mutate.py`：只改 `.go` 的走 overlay，直接在快照上跑、不碰樹；前端、Python 或 `.sql` 才要另建一棵**突變樹**，指定唯一 writer（通常 pr-test-analyzer）。兩種都有時分成兩份 manifest、兩棵樹**同時開跑**，派工單把兩棵樹的路徑都寫上。
 3. 為什麼不讓 lane 直接看主樹：有 Bash 的 lane 遇到「想驗證」的衝動就會寫檔；快照的免疫力來自「沒有人寫它」。可寫的樹在**所有** lane 的共用任務書明寫「唯一 writer＝X」，不只寫在 X 的 prompt。
 4. 快照裡放一份 `tmp/review-input/`（SPEC、PLAN、patch、files.txt），給外審用。
 5. **測試檢查員在第 5 階段已經先派的**：先確認它落檔了（`lane-test.status.json` 有 `baseline`），凍結後、派工前跑 `python3 scripts/reviewcov.py tmp/<slug>/review --list` 看 `test` 那一列（其他路還沒交件，顯示 missing 是正常的）。`ok`＝之後沒改過檔，沿用它的報告，這次扇出不派 `lane-test`。`stale` 會列出它跑完之後改過的檔（走一趟的修片）：多寫一張 `tasks/test-delta.md`，這次扇出加一路 `lane-test-delta`（`pr-test-analyzer`；必讀 `lane-test.md` 與這幾個檔的 diff，只查這幾個檔），它過了 `test` 那一列才會放行；改過的檔超過原本一半，就不做補查、整路重派 `lane-test`。那顆還在跑，就先派其他路，它落檔後再照這條判。
@@ -27,7 +27,7 @@
 - **突變先跑相關測試，沒抓到才整包**：manifest 的 `test:` 寫 PLAN 閘指令原樣。閘指令本身帶 `--run`／`--include`／pytest 路徑的照原樣跑；整包的（沒有篩選），每個突變加一行 `narrow:`，只寫篩選、旗標寫全名——突變檔同名 `_test.go`／`.spec.ts`／`test_*.py` 裡的測試，加上你預期會抓到它的測試（`--run ^TestFoo` 用前綴涵蓋一族；前端寫 `projects/<project>/src/` 底下的 spec 檔，不寫 glob）。`mutate.py` 先跑子集，抓到就是 KILLED，例外三個：每條 `test:` 的第一個子集殺死會再用 `test:` 跑一次、以它的結果定案（它跑不起來就是 INVALID，不拿子集的殺死頂）；`test:` 沒抓到子集抓到的，那條 `test:` 之後的突變直接跑 `test:`；Go 的殺死全來自既存紅子測試的上層測試時交給 `test:`。子集沒抓到、沒跑到測試、等不到槽、或未突變就不綠，自動改用 `test:` 判；報告第二行 `NARROW tried=… fell_back=… disagreed=… checked=… unnarrowed=… fb_survived=… fb_missed=… fb_unusable=…`，`unnarrowed` 不是 0＝有整包閘的突變沒寫 `narrow:`；`fell_back` 分三種：`fb_survived`＝整包也沒抓到（這是測試漏洞，不是子集挑壞）、`fb_missed`＝整包抓到而子集沒抓到（子集漏了那支測試）、`fb_unusable`＝其餘，先看那個突變的 `narrow result:` 與 `result` 行再動手：只有未突變不綠、沒對到測試才是 `narrow:` 要改；等不到槽、殺死只來自既存紅子測試的上層、`test:` 自己 INVALID 都不是。Go 的 `test:` 點了好幾個 package 時，`narrow:` 要在每個 package 都命中至少一支測試，有一個沒有，`mutate.py` 在開跑前就整份退回：給那個突變自己的 `test:`（閘指令原樣、只留放那些測試的 `--pkg`），在那裡存活的要再用完整閘指令跑過才能報成測試漏洞。`WARN overlay-blind` 點名的守衛照舊在實檔副本證明。為什麼：測試 lane 在 12 輪內審有 8 輪最後交件，其他路交完後它多跑的 127 分鐘裡，89 分鐘在等逐個突變重跑整包（history 12-14 突變子集列）。
 - 涉 UI 的 UI/UX lane（`ui-lane-reviewer`）以 SPEC 的 UI/UX 條目驗收：design system 一致性、無障礙（語意標籤、鍵盤、焦點）、loading／empty／error 狀態、響應式；用瀏覽器實際渲染、截圖為證，每次量測附 DOM 指紋證明量的是本包。驗不了的標「需人工目視」交 owner。第 5 階段的走一趟套件只給起環境的部分（`env.sh`、`login.js`、種資料），不給量測腳本與上一輪結果（`assets/walk-kit.md`「誰能用哪部分」）。
 - 測試 lane 的整合突變與閘經 `mutate.py`／`gate.py` 跑、自己拿 Docker 槽，不包 `scripts/dockerslot.py`；其他吃 Docker 的指令才照第 5 階段「共用資源」包；內審各路同一個 Workflow 一次扇出，不分波。測試 lane 的突變與測試批次背景跑（帶 `--out`），沒事可做時用 `mutate.py --await`／`gate.py --await` 一次等到結果，不用 `ls`／`date`／`sleep` 查進度、不寫 waiter（`pr-test-analyzer` 規則；11-07：它是審查波最慢的一路；12-08：每次約 40 次查進度、佔該路花費約三分之一）。
-- 突變只在突變樹做；主 session 在審查期間起的 dev server／`go run` 記下啟動時間——「檔案已還原」不等於「跑著的程序已還原」。
+- 會寫檔的突變只在突變樹做；主 session 在審查期間起的 dev server／`go run` 記下啟動時間——「檔案已還原」不等於「跑著的程序已還原」。
 
 ## 等的時候先做
 - **各路在審**：PROGRESS 本階段的紀錄骨架；第 7 階段兩份任務書的固定段落——修復任務包（`assets/fixplan.md`）與收斂驗證（`assets/converge-brief.md`）的背景、owner 拍板、環境規則、閘指令，條目留空，放 `tmp/<slug>/converge/`。

@@ -35,7 +35,7 @@ gate.py --await OUT [--await-max 秒]                           # 等背景跑�
 
 **突變一律走 `mutate.py`，不要手改檔再還原**：
 ```
-python3 ~/.claude/skills/seven-phase/scripts/mutate.py --tree T --manifest M.txt --out <片號>-mutation-run.out [--only NAME] [--recover]
+python3 ~/.claude/skills/seven-phase/scripts/mutate.py --tree T --manifest M.txt --out <片號>-mutation-run.out [--only NAME] [--jobs N] [--recover]
 python3 ~/.claude/skills/seven-phase/scripts/mutate.py --await <片號>-mutation-run.out   # 背景跑的那一次結束才回，印它的報告與 exit
 ```
 - **背景跑就用 `--await` 等**：`--out` 寫絕對路徑，沒事可做時 `--await` 一次；270 秒內沒完印 `MUTATE AWAIT-RUNNING …N/M`（exit 124），再叫一次；被殺的印 `AWAIT-ENDED`（exit 2），半途的列不是結果。不要用 `ls`／`tail`／`date` 查 `.out.d`。
@@ -52,10 +52,14 @@ file: backend-golang/internal/x/a.go
 >>>>>>> new
 ```
 - 結果：`RED`＝KILLED；`GREEN`／`RED-KNOWN`＝SURVIVED；其餘（沒編譯過、old 不唯一、基線不綠）＝INVALID。exit：0 全 KILLED；1 有 SURVIVED；2 有 INVALID 或工具錯誤。
-- `narrow:`（選填，寫在單一突變底下，只寫篩選、旗標寫全名：go `--run`（不准空值與 `|`）、fe `--include`、ai 的 pytest 路徑）：加在沒有同類篩選的 `test:` 後面，其他旗標一個都不准變，而且只能點名 `test:` 自己會收的東西（fe：`projects/<project>/src/` 底下的 `.spec.ts` 檔，不准 glob；ai：`tests/` 底下的目錄或 `test_*.py`／`*_test.py`；都不准經過 `..`、隱藏目錄、`node_modules`、pytest 略過的目錄（`build`、`dist`、`venv`、`*.egg`）或符號連結；angular.json 或 pytest 設定改了收集範圍時整份拒跑），否則工具錯誤。突變名稱不准帶斜線、以點開頭、`.narrow` 結尾或叫 `baseline-N`（輸出檔會互蓋）。子集先自己跑一次未突變（同一組子集只跑一次），再跑突變：抓到＝KILLED，但每條 `test:` 的第一個子集殺死會再用 `test:` 跑一次、以它的結果定案（INVALID 也算；只有 KILLED／SURVIVED 算對照過）；`test:` 沒抓到子集抓到的，那條 `test:` 之後的突變不再跑子集；Go 的殺死全來自既存紅子測試的上層測試時交給 `test:`（整包把沒印東西的上層失敗當成子測試的彙總）。子集沒抓到、沒跑到測試（NO-TESTS）、等不到槽、被 `gate.py` 拒跑，或子集未突變就不綠，自動改跑 `test:` 判；突變讓子集跑不起來（沒編譯、沒載入、卡住、名單外的前端 unhandled、檔案被別人改、journal 寫不進去）＝INVALID、不再跑第二次；`test:` 判定前被中斷也是 INVALID。報告第二行在有 `narrow:`、或有沒篩選的 `test:` 卻沒寫 `narrow:` 時印：`NARROW tried=N killed=N fell_back=N disagreed=N invalid=N checked=N skipped=N unnarrowed=N; decided by test: …`（tried＝killed＋fell_back＋disagreed＋invalid；`--only` 補跑印 `NARROW (--only)`）。什麼時候用見 `phases/6-review.md`「突變先跑相關測試」。
+- `narrow:`（選填，寫在單一突變底下，只寫篩選、旗標寫全名：go `--run`（不准空值與 `|`）、fe `--include`、ai 的 pytest 路徑）：加在沒有同類篩選的 `test:` 後面，其他旗標一個都不准變，而且只能點名 `test:` 自己會收的東西（fe：`projects/<project>/src/` 底下的 `.spec.ts` 檔，不准 glob；ai：`tests/` 底下的目錄或 `test_*.py`／`*_test.py`；都不准經過 `..`、隱藏目錄、`node_modules`、pytest 略過的目錄（`build`、`dist`、`venv`、`*.egg`）或符號連結；angular.json 或 pytest 設定改了收集範圍時整份拒跑），否則工具錯誤。突變名稱不准帶斜線、以點開頭、`.narrow`／`.confirm` 結尾或叫 `baseline-N`（輸出檔會互蓋）。子集先自己跑一次未突變（同一組子集只跑一次），再跑突變：抓到＝KILLED，但每條 `test:` 的第一個子集殺死會再用 `test:` 跑一次、以它的結果定案（INVALID 也算；只有 KILLED／SURVIVED 算對照過）；`test:` 沒抓到子集抓到的，那條 `test:` 之後的突變不再跑子集；Go 的殺死全來自既存紅子測試的上層測試時交給 `test:`（整包把沒印東西的上層失敗當成子測試的彙總）。子集沒抓到、沒跑到測試（NO-TESTS）、等不到槽、被 `gate.py` 拒跑，或子集未突變就不綠，自動改跑 `test:` 判；突變讓子集跑不起來（沒編譯、沒載入、卡住、名單外的前端 unhandled、檔案被別人改、journal 寫不進去）＝INVALID、不再跑第二次；`test:` 判定前被中斷也是 INVALID。報告第二行在有 `narrow:`、或有沒篩選的 `test:` 卻沒寫 `narrow:` 時印：`NARROW tried=N killed=N fell_back=N disagreed=N invalid=N checked=N skipped=N unnarrowed=N; decided by test: …`（tried＝killed＋fell_back＋disagreed＋invalid；`--only` 補跑印 `NARROW (--only)`）。什麼時候用見 `phases/6-review.md`「突變先跑相關測試」。
 - Go 檔走 `-overlay`，不碰樹，可在快照上跑、可並行。其他寫進樹→跑→還原，主 checkout 拒跑（`--allow-main` 才放行）。
 - `WARN overlay-blind`：受測套件裡有測試在執行期讀磁碟上的 `.go` 原始碼，而且點名被突變的檔或會掃目錄（`internal/worker`、`cmd/server` 各有十幾到二十支）。overlay 不改磁碟，這些守衛看不到突變：瞄準它們的 SURVIVED 可能是假的，KILLED 也不是它們殺的。警告不改結果與 exit；要證明這種守衛，另起一棵實檔副本改檔跑 `gate.py`。
 - 樹鎖不等待：寫進樹的獨占，overlay 共享；衝突就是工具錯誤（`another mutate.py is running`），兩個 overlay 可並行。
+- **Go 突變一次跑 2 個**（`--jobs`，預設 2）：基線與「第一個子集殺死用 `test:` 對照」仍共用、仍先跑，結果與依序跑相同；寫進樹的突變照舊一個一個跑，排在 Go 前面。別的行程在排 Docker 槽時不開第 2 個；包在只拿一槽的 `dockerslot.py` 裡自動退回 1 個。不要調成 3：只快 4%，卻佔滿全機的槽。
+- **等不到 Docker 槽**：最多等 30 分鐘（`test:` 自己寫了 `--max-wait` 就照它）；還是沒有＝那個突變 INVALID，理由 `not run: no slot in Ns`，不是結果，之後用 `--only` 補跑。基線沒拿到槽不算基線不綠，下一個突變會再試。
+- **只有整包抓到的要再紅一次**：沒有篩選的 `test:` 自己抓到、而子集沒抓到（或沒有子集）的突變，自動只跑那幾支失敗的測試再驗一次；沒再紅＝INVALID，理由 `killed only in the whole run, by …`（那支測試不穩，或要靠別的測試先跑）。前端看 spec 檔、Python 看測試函式、Go 看最上層測試名。
+- **前端紅燈裡有測試逾時（`Test timed out in 5000ms`）也要再紅一次**：帶 `--include` 的、子集的都算。整條再跑一次，兩次都紅的測試才列進 `killed by`；一支都沒有＝INVALID，理由 `killed only in a run where tests timed out, by …`，不是結果，用 `--only` 補跑。機器忙的時候，跟突變無關的測試也會超過 5 秒。
 - `test:` 不收 `--help`／`-h`、`go --build|--vet`、`ai --kind ruff|mypy`（都不跑測試，lint 紅會被讀成殺死）。
 - pytest 紅的訊息含 SyntaxError、IndentationError、ImportError、ModuleNotFoundError 判 INVALID（突變沒載入，不算殺死）。
 - 計畫後檔案被改過＝INVALID，不寫、不還原，保留別人的編輯。

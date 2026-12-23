@@ -3,6 +3,7 @@
 
 Usage: python3 -m unittest discover -s scripts/tests -p 'test_mutate.py' -v
 """
+import argparse
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ import stat
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import unittest
 
@@ -25,6 +27,10 @@ SQL_REL = "backend-golang/internal/logger/q.sql"
 PY_REL = "ai-service/app/x.py"
 FE_TEST = "fe --project frontend --include projects/frontend/src/app/site-content.spec.ts"
 GO_TEST = "go --pkg ./internal/logger"
+GO_RED_ALONE = "^TestZZFail$|^TestZZSub$"  # the go_red replay's failures, as the rerun of the killers alone names them
+# the go_red replay with the same tests passing: go_green has none of them, and gate.py calls a --run that matched none NO-TESTS
+GO_ZZ_GREEN = {"file": None, "rc": 0, "text": (FIXTURES / "go_red.jsonl").read_text(encoding="utf-8")
+               .replace('"Action":"fail"', '"Action":"pass"').replace("--- FAIL", "--- PASS")}
 
 
 def sha(p):
@@ -59,6 +65,11 @@ class MutateHarness(Harness):
         (self.main / SQL_REL).write_text("select 'ORIGINAL';\n", encoding="utf-8")
         (self.main / PY_REL).write_text("V = 'ORIGINAL'\n", encoding="utf-8")
         (self.main / ".gitignore").write_text("node_modules/\ntmp/\n", encoding="utf-8")
+        # WHY: a kill only the whole run made is repeated with just its killers, so the files that the replayed
+        # failures name have to exist.
+        (self.main / "backend-golang/go.mod").write_text("module deepweave/backend-golang\n\ngo 1.23\n", encoding="utf-8")
+        (self.main / "ai-service/tests/test_zz_probe.py").write_text("# test\n", encoding="utf-8")
+        (self.main / "angular-workspace/projects/frontend/src/app/zz-probe-fe_red.spec.ts").write_text("// spec\n", encoding="utf-8")
         self.git(self.main, "init", "-q", "-b", "main")
         self.git(self.main, "add", "-A")
         self.git(self.main, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
@@ -72,6 +83,14 @@ class MutateHarness(Harness):
         self.out = self.fresh_out()
         self.fake_fe_on("MUTANT", "fe_red")
         self.fake(go={"when": [{"path": str(self.go_file), "contains": "MUTANT", "use": go_replay("go_red")}], **go_replay("go_green")})
+
+    def fake(self, **tools):
+        """Harness.fake, where a fake go also answers the rerun of go_red's killers alone: green, or its `when` replay."""
+        go = tools.get("go")
+        if go and not any(GO_RED_ALONE in r["has"] for r in go.get("argv", [])):
+            plain = {k: v for k, v in go.items() if k != "argv"}
+            tools["go"] = {**go, "argv": [{"has": ["-run", GO_RED_ALONE], "use": {**plain, **GO_ZZ_GREEN}}, *go.get("argv", [])]}
+        super().fake(**tools)
 
     def git(self, cwd, *args):
         return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout
@@ -1083,7 +1102,7 @@ class AwaitTest(MutateHarness):
 
     def test_a_run_killed_midway_is_not_read_as_its_partial_result(self):
         self.fake_fe_on("MUTANT", "fe_green", sleep=60)
-        p = self.spawn(self.manifest(self.go_block() + self.fe_block()))
+        p = self.spawn(self.manifest(self.go_block() + self.fe_block()), "--jobs", "1")  # one job keeps manifest order
         self.addCleanup(self.kill_fake_children)
         self.addCleanup(lambda: self.run_tool(MUTATE, "--tree", self.wt, "--recover"))
         self.assertTrue(wait_until(self.mutated), "second mutation never started")
@@ -1163,16 +1182,20 @@ class NarrowTest(MutateHarness):
         return (f"=== {name} flips the value\ntest: {test}\nnarrow: {narrow}\nfile: {path}\n"
                 f"<<<<<<< old\n{old}\n=======\n{new}\n>>>>>>> new\n")
 
-    def fake_go(self, subset_mutant, whole_mutant):
+    def fake_go(self, subset_mutant, whole_mutant, alone_mutant="go_red"):
         def on_mutant(fixture):
             return [{"path": str(self.go_file), "contains": "MUTANT", "use": go_replay(fixture)}]
-        self.fake(go={"argv": [{"has": ["-run"], "use": {"when": on_mutant(subset_mutant), **go_replay("go_green")}}],
+        self.fake(go={"argv": [{"has": ["-run", GO_RED_ALONE], "use": {"when": on_mutant(alone_mutant), **GO_ZZ_GREEN}},
+                               {"has": ["-run"], "use": {"when": on_mutant(subset_mutant), **go_replay("go_green")}}],
                       "when": on_mutant(whole_mutant), **go_replay("go_green")})
 
     def go_tests(self):
-        """(subset runs, whole-package runs) of `go test`, in call order."""
-        runs = [c["argv"] for c in self.calls("go") if c["argv"][:1] == ["test"]]
+        """(subset runs, whole-package runs) of `go test`, in call order; reruns of the killers alone are in neither."""
+        runs = [c["argv"] for c in self.calls("go") if c["argv"][:1] == ["test"] and GO_RED_ALONE not in c["argv"]]
         return [a for a in runs if "-run" in a], [a for a in runs if "-run" not in a]
+
+    def alone_runs(self):
+        return [c["argv"] for c in self.calls("go") if GO_RED_ALONE in c["argv"]]
 
     def narrow_line(self, text):
         return next((x for x in text.splitlines() if x.startswith("NARROW ")), "")
@@ -1275,6 +1298,13 @@ class NarrowTest(MutateHarness):
         body = self.narrow_block("N-a") + self.narrow_block("N-b", old="package logger", new="package logger // MUTANT")
         r = self.mutate(self.manifest(body))
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("KILLED=0 SURVIVED=2 INVALID=0", r.stdout.splitlines()[0])
+        # two at a time, both may have run the subset before test: lets the first one through; neither may stand on it
+        line = self.narrow_line(r.stdout)
+        self.assertIn(line, [self.expect_line(f"; test: disagreed: {n}", tried=1, disagreed=1, checked=1, skipped=1)
+                             for n in ("N-a", "N-b")])
+        self.log_path.write_text("", encoding="utf-8")
+        r = self.mutate(self.manifest(body), "--jobs", "1", out=self.fresh_out())
         self.assertIn("KILLED=0 SURVIVED=2 INVALID=0", r.stdout.splitlines()[0])
         subset, whole = self.go_tests()
         self.assertEqual((len(subset), len(whole)), (2, 3))  # N-b never ran under the subset
@@ -1525,16 +1555,348 @@ class NarrowTest(MutateHarness):
 
         def on_mutant(fixture):
             return [{"path": str(self.fe_file), "contains": "MUTANT", "use": replay(fixture)}]
-        self.fake(npx={"argv": [{"has": ["--include"], "use": {"when": on_mutant("fe_green"), **replay("fe_green")}}],
+        subset = FE_NARROW.split()[1]
+        self.fake(npx={"argv": [{"has": ["--include", subset], "use": {"when": on_mutant("fe_green"), **replay("fe_green")}}],
                        "when": on_mutant("fe_red"), **replay("fe_green")})
         r = self.mutate(self.manifest(self.narrow_block("F-a", narrow=FE_NARROW, test=FE_WHOLE, path=FE_REL,
                                                         old="'ORIGINAL'", new="'MUTANT'")))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("KILLED=1", r.stdout.splitlines()[0])
         runs = [("--include" in c["argv"], "MUTANT" in c["shell"]) for c in self.calls("npx")]
-        self.assertEqual(runs, [(True, False), (True, True), (False, False), (False, True)])
+        # the subset, then the whole project, then the killers alone: each unmutated first, then with the mutant
+        self.assertEqual(runs, [(True, False), (True, True), (False, False), (False, True), (True, False), (True, True)])
         self.assertEqual(sha(self.fe_file), self.orig_fe)
         self.assert_clean_tree()
+
+
+class JobGateTest(unittest.TestCase):
+    """The gate alone: how many runs go at a time, in which order, and when the second docker run gives way."""
+
+    def gate(self, n, queue=False):
+        import mutate
+        self.queue = queue
+        return mutate.JobGate(n, lambda: self.queue)
+
+    def start(self, jobs, order, docker=False):
+        """Enter the gate from a thread; returns (entered, let_go) events."""
+        entered, let_go = threading.Event(), threading.Event()
+
+        def body():
+            with jobs.job(order, docker):
+                entered.set()
+                let_go.wait(20)
+        t = threading.Thread(target=body, daemon=True)
+        t.start()
+        self.addCleanup(t.join, 20)
+        self.addCleanup(let_go.set)
+        return entered, let_go
+
+    def test_never_more_than_n_at_once_and_the_smallest_order_goes_next(self):
+        jobs = self.gate(2)
+        a, b = self.start(jobs, 5), self.start(jobs, 5)
+        self.assertTrue(a[0].wait(10) and b[0].wait(10))
+        late = self.start(jobs, 9)
+        self.assertTrue(wait_until(lambda: len(jobs.waiting) == 1))
+        early = self.start(jobs, 1)
+        self.assertTrue(wait_until(lambda: len(jobs.waiting) == 2))
+        self.assertFalse(late[0].wait(0.3) or early[0].is_set())
+        a[1].set()
+        self.assertTrue(early[0].wait(10))
+        self.assertFalse(late[0].wait(0.3))
+        b[1].set()
+        self.assertTrue(late[0].wait(10))
+
+    def test_only_a_second_docker_run_gives_way_to_other_processes(self):
+        jobs = self.gate(3, queue=True)
+        first = self.start(jobs, 0, docker=True)
+        self.assertTrue(first[0].wait(10), "the first docker run must start however busy the machine is")
+        plain = self.start(jobs, 0)
+        self.assertTrue(plain[0].wait(10), "a run without docker takes no slot from anyone")
+        second = self.start(jobs, 1, docker=True)
+        self.assertFalse(second[0].wait(1.5))
+        self.queue = False
+        self.assertTrue(second[0].wait(10))
+
+
+class OthersQueueTest(MutateHarness):
+    def test_a_waiter_counts_and_a_holder_does_not(self):
+        import mutate
+        slots = self.tmp / "slots"
+        old = os.environ.get("DOCKERSLOT_DIR")
+        os.environ["DOCKERSLOT_DIR"] = str(slots)
+        self.addCleanup(lambda: os.environ.pop("DOCKERSLOT_DIR") if old is None else os.environ.__setitem__("DOCKERSLOT_DIR", old))
+
+        def wrapped(name):
+            p = subprocess.Popen([sys.executable, str(MUTATE.parent / "dockerslot.py"), "--slots", "1", "--no-sweep", "--",
+                                  "sh", "-c", f"touch {self.tmp / name}; sleep 60"], env=self.env, stderr=subprocess.DEVNULL)
+            self.addCleanup(p.wait)
+            self.addCleanup(p.terminate)
+            return p
+        self.assertFalse(mutate._others_queue_for_docker())
+        holder = wrapped("held")
+        self.assertTrue(wait_until((self.tmp / "held").exists))
+        self.assertFalse(mutate._others_queue_for_docker())
+        wrapped("second")
+        self.assertTrue(wait_until(mutate._others_queue_for_docker))
+        # WHY: this run's own second job may be the one that waits, and it must not give way to itself.
+        fd = os.open(slots / "docker-all.lock", os.O_RDWR)
+        self.addCleanup(os.close, fd)
+        holder.terminate()
+        self.assertTrue(wait_until((self.tmp / "second").exists))
+        self.assertTrue(wait_until(lambda: not mutate._others_queue_for_docker()))
+
+
+class ParallelRunTest(MutateHarness):
+    def meet(self, n=2):
+        """A fake go run on a mutant that leaves <pid> in a folder and says whether another run was there with it."""
+        d = self.tmp / "meet"
+        d.mkdir(exist_ok=True)
+        wait = f"touch {d}/$$; i=0; while [ $i -lt 30 ]; do [ $(ls {d} | wc -l) -ge {n} ] && echo MET && exit; sleep 0.1; i=$((i+1)); done; rm {d}/$$; echo ALONE"
+        self.fake(go={"when": [{"path": str(self.go_file), "contains": "MUTANT", "use": {**go_replay("go_red"), "shell": ["sh", "-c", wait]}}],
+                      **go_replay("go_green")})
+
+    def blocks(self, *names):
+        olds = ('"ORIGINAL"', "package logger", "const V")
+        return "".join(self.go_block(n, old=o, new=o + " // MUTANT", test=f"{GO_TEST} {GO_NARROW}") for n, o in zip(names, olds))
+
+    def met(self):
+        return [c["shell"].strip() for c in self.calls("go") if c.get("shell")]
+
+    def test_two_go_mutants_run_together_and_the_report_keeps_manifest_order(self):
+        self.meet()
+        r = self.mutate(self.manifest(self.blocks("G-b", "G-a")))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.met(), ["MET", "MET"])
+        s = json.loads(pathlib.Path(str(self.out) + ".summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(([m["name"] for m in s["mutations"]], s["jobs"], s["done"]), (["G-b", "G-a"], 2, True))
+
+    def test_one_job_or_a_wrapper_with_one_slot_runs_them_one_by_one(self):
+        self.meet()
+        args = ["--tree", self.wt, "--manifest", self.manifest(self.blocks("G-a", "G-b"))]
+        r = self.run_tool(MUTATE, *args, "--out", self.out, "--jobs", "1")
+        self.assertEqual((r.returncode, self.met()), (0, ["ALONE", "ALONE"]), r.stdout + r.stderr)
+        self.log_path.write_text("", encoding="utf-8")
+        # INVARIANT: gate runs inside a wrapper reuse its slot, so a second job there would hold no slot of its own.
+        r = self.run_tool(MUTATE.parent / "dockerslot.py", "--", sys.executable, MUTATE, *args, "--out", self.fresh_out())
+        self.assertEqual((r.returncode, self.met()), (0, ["ALONE", "ALONE"]), r.stdout + r.stderr)
+
+    def test_jobs_below_one_is_a_tool_error(self):
+        r = self.mutate(self.manifest(self.go_block()), "--jobs", "0")
+        self.assertEqual((r.returncode, r.stdout.startswith("MUTATE TOOL-ERROR")), (2, True), r.stdout)
+
+    def test_no_go_run_ever_sees_a_mutant_written_into_the_tree(self):
+        # WHY each side waits for the other: a go run looks for the mutant for 1.5 s and the mutant stays 1 s, so an overlap
+        # that the tool allows is always seen, however the two happen to start.
+        look = f"i=0; while [ $i -lt 15 ]; do grep MUTANT {self.fe_file} && exit; sleep 0.1; i=$((i+1)); done"
+        self.fake(go={**go_replay("go_green"), "shell": ["sh", "-c", look]})
+        self.fake_fe_on("MUTANT", "fe_red", sleep=1)
+        body = self.go_block("G-a", test=f"{GO_TEST} --run ^TestNew") + self.fe_block("F-a") + self.go_block(
+            "G-b", old="package logger", new="package logger // MUTANT", test=f"{GO_TEST} --run ^TestNew")
+        r = self.mutate(self.manifest(body))
+        self.assertIn("KILLED=1 SURVIVED=2 INVALID=0", r.stdout.splitlines()[0])
+        seen = [c["shell"] for c in self.calls("go")]
+        self.assertEqual((len(seen), [x for x in seen if "MUTANT" in x]), (3, []))
+        self.assert_clean_tree()
+
+    def test_a_crash_in_one_mutant_stops_the_others_and_reaches_the_awaiter(self):
+        import mutate
+        ms = mutate.load_manifest(self.manifest(self.blocks("G-a", "G-b", "G-c")))
+        runner = mutate.Runner(None, mutate.Tree(str(self.wt)), self.out, 2)
+        orig = mutate.gate._stop_reason
+        self.addCleanup(setattr, mutate.gate, "_stop_reason", orig)
+
+        def crash(m):
+            if m.name == "G-a":
+                raise KeyError("boom")
+            wait_until(lambda: runner.stop)
+            return {"name": m.name}
+        runner.process = crash
+        with self.assertRaises(KeyError):
+            mutate._process_all(runner, ms, lambda rows: None)
+        self.assertEqual(runner.stop, "stopped by KeyError")
+
+
+class SlotPatienceTest(MutateHarness):
+    """No docker slot is not a result, and not getting one once must not void the mutants after it."""
+
+    def runner(self, verdicts, patience="1800", busy=True):
+        import mutate
+        m = mutate.load_manifest(self.manifest(self.go_block(test=f"{GO_TEST} --integ --run ^TestZZ")))[0]
+        runner = mutate.Runner(argparse.Namespace(no_baseline=False), mutate.Tree(str(self.wt)), self.out)
+        self.asked = []
+
+        def run_gate(argv):
+            self.asked.append(argv)
+            v = verdicts.pop(0)
+            return {"verdict": v, "out": "o", "tree": str(self.wt), "failed": ["TestZZFail"] if v == "RED" else [], "failures": [],
+                    "build": [], "incomplete": [], "no_tests": [], "mode": "go",
+                    "reasons": ["gave up after 300s waiting for a docker slot; 3/3 busy"] if v == "SLOT-TIMEOUT" else []}
+        for obj, name, value in ((mutate.gate, "run_gate", run_gate),
+                                 (mutate.gate.dockerslot, "holders", lambda d, pool, slots: ["x"] * (slots if busy else 0))):
+            self.addCleanup(setattr, obj, name, getattr(obj, name))
+            setattr(obj, name, value)
+        os.environ["MUTATE_SLOT_PATIENCE_S"] = patience
+        self.addCleanup(os.environ.pop, "MUTATE_SLOT_PATIENCE_S", None)
+        return runner, m
+
+    def test_it_keeps_trying_until_it_gets_a_slot(self):
+        runner, m = self.runner(["SLOT-TIMEOUT", "SLOT-TIMEOUT", "GREEN", "SLOT-TIMEOUT", "RED"])
+        self.assertEqual(runner.process(m)["result"], "KILLED")
+        self.assertEqual(len(self.asked), 5)
+
+    def test_out_of_patience_is_not_run_and_the_next_mutant_still_gets_its_baseline(self):
+        runner, m = self.runner(["SLOT-TIMEOUT", "GREEN", "RED"], patience="0", busy=False)
+        row = runner.process(m)
+        self.assertEqual(row["result"], "INVALID")
+        self.assertRegex(row["reason"], r"^not run: no slot in \d+s \(gave up after 300s waiting")
+        self.assertEqual(runner.process(m)["result"], "KILLED")
+
+    def test_out_of_patience_with_every_slot_still_busy_does_not_queue_again(self):
+        runner, m = self.runner(["SLOT-TIMEOUT"], patience="0", busy=True)
+        self.assertEqual([runner.process(m)["result"] for _ in range(3)], ["INVALID"] * 3)
+        self.assertEqual(len(self.asked), 1)
+
+    def test_an_explicit_max_wait_is_taken_as_it_is(self):
+        import mutate
+        runner, _ = self.runner(["SLOT-TIMEOUT"])
+        m = mutate.load_manifest(self.manifest(self.go_block(test=f"{GO_TEST} --integ --run ^TestZZ --max-wait 5")))[0]
+        self.assertEqual((runner.process(m)["result"], len(self.asked)), ("INVALID", 1))
+
+
+class KillersAloneTest(MutateHarness):
+    """A kill that only an unfiltered test: made has to happen again with just the tests that failed."""
+
+    def test_a_kill_that_does_not_happen_again_is_invalid_and_names_the_tests(self):
+        for alone, code, result in ((go_replay("go_red"), 0, "KILLED"), (GO_ZZ_GREEN, 2, "INVALID")):
+            with self.subTest(result):
+                self.fake(go={"argv": [{"has": ["-run", GO_RED_ALONE], "use": {
+                                  "when": [{"path": str(self.go_file), "contains": "MUTANT", "use": alone}], **GO_ZZ_GREEN}}],
+                              "when": [{"path": str(self.go_file), "contains": "MUTANT", "use": go_replay("go_red")}], **go_replay("go_green")})
+                out = self.fresh_out()
+                r = self.mutate(self.manifest(self.go_block()), out=out)
+                self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+                row = json.loads(pathlib.Path(str(out) + ".summary.json").read_text(encoding="utf-8"))["mutations"][0]
+                self.assertEqual((row["result"], row["confirm"]), (result, "KILLED" if result == "KILLED" else "SURVIVED"))
+                self.assertIn("rerun of the killers alone:", out.read_text(encoding="utf-8"))
+                if result == "INVALID":
+                    self.assertIn("TestZZFail", row["reason"])
+                    self.assertIn("they did not fail again", r.stdout)
+
+    def test_a_test_line_that_picks_its_own_tests_is_not_repeated(self):
+        r = self.mutate(self.manifest(self.go_block(test=f"{GO_TEST} {GO_NARROW}")))
+        self.assertEqual((r.returncode, len(self.calls("go"))), (0, 2), r.stdout)
+
+    def test_the_command_names_only_the_tests_that_newly_failed(self):
+        import mutate
+        go_fail = [{"name": n, "pkg": f"deepweave/backend-golang/internal/{p}"} for n, p in
+                   (("TestA/x", "logger"), ("TestA/y", "logger"), ("TestB", "tag"), ("TestOld", "tag"))]
+        known = {"new": ["TestA/x", "TestA/y", "TestB"]}
+        s = {"tree": str(self.wt), "failures": go_fail, "known_red": known}
+        want = ["--pkg", "./internal/logger", "--pkg", "./internal/tag", "--run", "^TestA$", "--run", "^TestB$"]
+        for test, kept in (("go --pkg ./internal/logger --pkg=./internal/tag --integ", ["go", "--integ"]),
+                           ("go --all --no-shard --timeout 30m", ["go", "--integ", "--timeout", "30m"])):
+            self.assertEqual(mutate._killers_alone(tuple(test.split()), s), kept + want)
+        fe = {"failures": [{"name": "projects/frontend/src/app/a.spec.ts > x > y"}, {"name": "projects/frontend/src/app/a.spec.ts > z"}]}
+        self.assertEqual(mutate._killers_alone(("fe", "--project", "frontend"), fe),
+                         ["fe", "--project", "frontend", "--include", "projects/frontend/src/app/a.spec.ts"])
+        ai = {"failures": [{"name": "tests/test_a.py::T::test_x[1]"}, {"name": "tests/test_a.py::T::test_x[2]"}]}
+        self.assertEqual(mutate._killers_alone(("ai",), ai), ["ai", "tests/test_a.py::T::test_x"])
+        for mode, name in (("fe", "Unhandled error: boom"), ("ai", "tests/test_a.py")):
+            self.assertIsNone(mutate._killers_alone((mode,), {"failures": [{"name": name}]}))
+
+
+class TimedOutTest(MutateHarness):
+    """vitest fails a test for taking 5 s, which a busy machine does by itself: such a run counts only what fails twice."""
+    SPEC = "projects/frontend/src/app/site-content.spec.ts"
+    REAL, SLOW, OTHER = f"{SPEC} > the value", f"{SPEC} > a slow one", f"{SPEC} > another"
+    LIMIT = "Error: Test timed out in 5000ms."  # vitest 4.1.12's own first line
+    ASSERTION = "AssertionError: expected 'MUTANT' to be 'ORIGINAL'"
+
+    def play(self, *reds, **manifest):
+        """process() rows for `reds`, what each run after a green baseline fails with: {test: message}, {} for green."""
+        import mutate
+        block = {"test": FE_TEST, "path": FE_REL, "old": "'ORIGINAL'", "new": "'MUTANT'", **manifest}
+        narrow = f"narrow: {block.pop('narrow')}\n" if "narrow" in block else ""
+        text = self.fe_block(**{k: v for k, v in block.items() if k != "known"}).replace("\nfile:", f"\n{narrow}file:")
+        m = mutate.load_manifest(self.manifest(text))[0]
+        runner = mutate.Runner(argparse.Namespace(no_baseline=False), mutate.Tree(str(self.wt)), self.fresh_out())
+        left, self.runs = list(reds), []
+
+        def run_gate(argv):
+            out = argv[argv.index("--out") + 1]
+            name = os.path.basename(out)[:-len(".out")]
+            red = {} if name.startswith("baseline-") else left.pop(0)
+            if not name.startswith("baseline-"):
+                self.runs.append((name, [argv[i + 1] for i, a in enumerate(argv) if a == "--include"]))
+            listed = block.get("known", ())
+            return {"verdict": "RED" if set(red) - set(listed) else "GREEN", "out": out, "tree": str(self.wt), "mode": argv[0],
+                    "failed": list(red), "failures": [{"name": n, "pkg": "", "lines": [msg, " at x"]} for n, msg in red.items()],
+                    "known_red": {"new": [n for n in red if n not in listed]} if listed else None,
+                    "build": [], "incomplete": [], "no_tests": [], "reasons": []}
+        self.addCleanup(setattr, mutate.gate, "run_gate", mutate.gate.run_gate)
+        mutate.gate.run_gate = run_gate
+        row = runner.process(m)
+        self.assertEqual(left, [], "every planned run was asked for")
+        self.assertEqual(sha(self.fe_file), self.orig_fe)
+        self.runner = runner
+        return row
+
+    def test_only_what_fails_twice_counts_once_a_test_timed_out(self):
+        slow, real = {self.SLOW: self.LIMIT}, {self.REAL: self.ASSERTION}
+        for first, second, result, killers in (
+                ({**real, **slow}, real, "KILLED", [self.REAL]),
+                ({**real, **slow, self.OTHER: self.ASSERTION}, real, "KILLED", [self.REAL]),
+                (slow, slow, "KILLED", [self.SLOW]),                                # the mutant really hangs it
+                (slow, {self.SLOW: self.ASSERTION}, "KILLED", [self.SLOW]),
+                (slow, {}, "INVALID", []),
+                (slow, {self.OTHER: self.LIMIT}, "INVALID", []),
+                ({**slow, self.OTHER: self.ASSERTION}, {}, "INVALID", [])):         # what a slow test leaves breaks the next
+            with self.subTest(first=list(first), second=list(second)):
+                row = self.play(first, second)
+                self.assertEqual((row["result"], row["killed_by"]), (result, killers), row["reason"])
+                self.assertEqual(self.runs, [("M-a", [self.SPEC]), ("M-a.confirm", [self.SPEC])])
+                if result == "INVALID":
+                    self.assertRegex(row["reason"], r"^killed only in a run where tests timed out, by .*; run again: they did not fail again$")
+        self.assertIn("another", self.play({**real, self.OTHER: self.LIMIT}, real)["confirm_reason"])
+
+    def test_the_first_message_decides_and_a_plain_kill_is_not_repeated(self):
+        hook = {self.SLOW: "Error: Hook timed out in 10000ms."}
+        self.assertEqual(self.play(hook, {})["result"], "INVALID")
+        for red, known in (({self.REAL: self.ASSERTION}, ()),
+                           ({self.REAL: "AssertionError: expected 'Test timed out in 5000ms' to be null"}, ()),
+                           ({self.REAL: self.ASSERTION, self.SLOW: self.LIMIT}, (self.SLOW,))):  # red before the mutant too
+            with self.subTest(list(red.values())):
+                self.assertEqual((self.play(red, known=known)["result"], len(self.runs)), ("KILLED", 1))
+
+    def test_a_go_failure_that_names_a_time_limit_is_not_repeated(self):
+        import mutate
+        s = {"mode": "go", "failures": [{"name": "TestX", "lines": [self.LIMIT]}]}
+        self.assertEqual(mutate._timed_out(s), [])
+
+    def test_a_subset_that_only_timed_out_is_no_kill(self):
+        whole = {"test": FE_WHOLE, "narrow": FE_NARROW}
+        row = self.play({self.SLOW: self.LIMIT}, {}, **whole)
+        self.assertEqual((row["result"], row["narrow_result"]), ("INVALID", "INVALID"), row["reason"])
+        self.assertEqual([n for n, _ in self.runs], ["M-a.narrow", "M-a.narrow.confirm"])
+
+    def test_a_whole_run_whose_failures_name_no_spec_file_is_repeated_whole(self):
+        odd = {"a failure outside any spec file": self.ASSERTION}
+        for first, second, result in (({**odd, self.SLOW: self.LIMIT}, {}, "INVALID"), (odd, {}, "INVALID"), (odd, odd, "KILLED")):
+            with self.subTest(first=list(first), second=list(second)):
+                row = self.play(first, second, test=FE_WHOLE)
+                self.assertEqual((row["result"], row["killed_by"]), (result, list(second)), row["reason"])
+                self.assertEqual(self.runs, [("M-a", []), ("M-a.confirm", [])])
+
+    def test_a_whole_run_that_only_timed_out_does_not_vouch_for_the_subset(self):
+        whole = {"test": FE_WHOLE, "narrow": FE_NARROW}
+        real, slow = {self.REAL: self.ASSERTION}, {self.SLOW: self.LIMIT}
+        row = self.play(real, slow, {}, **whole)
+        self.assertEqual((row["result"], row["narrow_check"], self.runner.checked), ("INVALID", "INVALID", set()), row["reason"])
+        self.assertEqual(self.runs[-1], ("M-a.confirm", [self.SPEC]))
+        self.play(real, real, **whole)
+        self.assertEqual([n for n, _ in self.runs], ["M-a.narrow", "M-a"], "a kill both runs made needs no third")
+        row = self.play(real, {**real, **slow}, real, **whole)
+        self.assertEqual((row["result"], row["killed_by"], len(self.runner.checked)), ("KILLED", [self.REAL], 1), row["reason"])
 
 
 if __name__ == "__main__":
