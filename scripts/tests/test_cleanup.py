@@ -86,7 +86,10 @@ class CleanupTest(unittest.TestCase):
         fake.chmod(0o755)
         self.state = {"ps": "", "dbs": {}}
         self.save_state()
-        self.env = {**os.environ, "FAKE_DOCKER_DIR": str(self.tmp),
+        # INVARIANT: TMPDIR too. cleanup.py --apply deletes go-build* folders there, and the real one belongs to live runs.
+        self.gotmp = self.tmp / "machine-tmp"
+        self.gotmp.mkdir()
+        self.env = {**os.environ, "FAKE_DOCKER_DIR": str(self.tmp), "TMPDIR": str(self.gotmp),
                     "PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}"}
         self.procs = []
         self.addCleanup(self.reap)
@@ -352,6 +355,86 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         rm = [c["argv"] for c in self.docker_calls() if c["argv"][0] == "rm"]
         self.assertEqual([a[-1] for a in rm], ["exited1"])
+
+    def go_tmp(self, name, hours):
+        """A folder `go test` or `go run` made in $TMPDIR, last changed `hours` ago; a number gets go's own naming."""
+        # WHY never the same name twice: "in use" is asked of the whole machine by name, so another run of this file
+        # at the same moment would count.
+        d = self.gotmp / (f"go-build{os.getpid()}{time.time_ns()}{name}" if isinstance(name, int) else name)
+        (d / "b001").mkdir(parents=True)
+        (d / "b001" / "x.test").write_bytes(b"\0" * 4096)
+        os.utime(d, (time.time() - hours * 3600, time.time() - hours * 3600))
+        return d
+
+    def test_go_temp_folders_idle_for_six_hours_are_listed_then_deleted_with_apply(self):
+        old, older, young = self.go_tmp(1, 6.5), self.go_tmp(2, 100), self.go_tmp(3, 5.5)
+        r = self.cleanup("--only", "gotmp")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("LEFT found=1 removed=0 left=1", r.first)
+        self.assertIn("2 go-build* folders", r.stdout)
+        self.assertTrue(old.exists() and older.exists())
+        r = self.cleanup("--apply", "--only", "gotmp")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("found=1 removed=1 left=0", r.first)
+        self.assertEqual((old.exists(), older.exists(), young.exists()), (False, False, True))
+        self.assertEqual(self.cleanup("--only", "gotmp").returncode, 0)
+
+    def test_a_go_temp_folder_some_program_still_uses_stays_however_old(self):
+        opened, named, idle = self.go_tmp(1, 50), self.go_tmp(2, 50), self.go_tmp(3, 50)
+        # One holds a file open without naming the folder anywhere; the other only names it on its command line, as a
+        # test binary does with the log path it is given.
+        self.spawn("import time; f = open('x.test'); print(1, flush=True); time.sleep(120)", cwd=opened / "b001").stdout.readline()
+        p = subprocess.Popen([sys.executable, "-c", "import time; print(1, flush=True); time.sleep(120)",
+                              str(named / "b001/testlog.txt")], stdout=subprocess.PIPE, text=True)
+        self.procs.append(p)
+        p.stdout.readline()
+        r = self.cleanup("--apply", "--only", "gotmp")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((opened.exists(), named.exists(), idle.exists()), (True, True, False))
+        self.assertIn("2 in use", r.stdout)
+
+    def test_only_folders_go_itself_made_are_candidates(self):
+        self.go_tmp("go-build-notes", 50)
+        self.go_tmp("my-go-build111", 50)
+        kept = self.go_tmp("real", 50)
+        (self.gotmp / "go-build444").symlink_to(kept)
+        (self.gotmp / "go-build555").write_text("a file", encoding="utf-8")
+        for name in ("go-build444", "go-build555"):
+            t = time.time() - 50 * 3600
+            os.utime(self.gotmp / name, (t, t), follow_symlinks=False)
+        before = sorted(self.gotmp.rglob("*"))
+        r = self.cleanup("--apply", "--only", "gotmp")
+        self.assertEqual((r.returncode, sorted(self.gotmp.rglob("*"))), (0, before), r.stdout + r.stderr)
+
+    def test_when_nobody_can_say_what_is_in_use_no_go_temp_folder_goes(self):
+        for body in ("exit 1", "exit 0"):
+            with self.subTest(body):
+                old = self.go_tmp(1, 50)
+                fake = self.tmp / "bin" / "lsof"
+                fake.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+                fake.chmod(0o755)
+                r = self.cleanup("--apply", "--only", "gotmp")
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("left: not checked", r.stdout)
+                self.assertTrue(old.exists())
+
+    def test_a_go_temp_folder_that_cannot_be_deleted_is_left_and_reported(self):
+        stuck, fine = self.go_tmp(1, 50), self.go_tmp(2, 50)
+        (stuck / "b001").chmod(0o500)
+        self.addCleanup((stuck / "b001").chmod, 0o700)
+        r = self.cleanup("--apply", "--only", "gotmp")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("left: ", r.stdout)
+        self.assertEqual((stuck.exists(), fine.exists()), (True, False))
+
+    def test_all_counts_go_temp_folders_once_for_the_machine(self):
+        old = self.go_tmp(1, 50)
+        (self.root / "tmp" / "other-task").mkdir()
+        r = self.cleanup("--all", slug=None)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.count("go-build* folders"), 1, r.stdout)
+        self.assertIn("LEFT found=1 tasks=2", r.stdout)
+        self.assertTrue(old.exists())
 
     def test_all_lists_every_task_and_refuses_to_apply(self):
         self.worktree("impl/wt-S1")

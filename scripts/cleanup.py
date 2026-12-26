@@ -19,6 +19,8 @@ order they are handled:
   files       walk gateway binaries (tmp/<slug>/**/bin/gateway, ~100 MB each, rebuilt by walk_env.sh) and stale
               pid files. Reports, logs, screenshots and gate output are evidence and stay.
   containers  leftover testcontainers on this machine (not per task; see _dockerclean.py).
+  gotmp       $TMPDIR/go-build* folders on this machine (not per task) that stopped go commands left behind: unchanged
+              for 6 hours and used by no running program (see _goclean.py). One line for all of them.
 --all never applies: another session may be in the middle of one of those tasks.
 
 First line: CLEANUP <slug> OK|LEFT found=N removed=N left=N, then one line per item with what happened to it.
@@ -37,9 +39,11 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import _dockerclean  # noqa: E402
+import _goclean  # noqa: E402
 from _common import git, toplevel  # noqa: E402
 
-KINDS = ("procs", "dbs", "trees", "files", "containers")
+MACHINE_KINDS = ("containers", "gotmp")
+KINDS = ("procs", "dbs", "trees", "files") + MACHINE_KINDS
 PG_CONTAINER = "deepweave-postgres"
 # INVARIANT: the shared dev database and anything a walk did not create can never match.
 WALK_DB_RE = re.compile(r"^deepweave_walk_[a-z0-9_]+$")
@@ -367,6 +371,26 @@ def remove_containers(items):
             it.state = outcome
 
 
+def find_gotmp():
+    try:
+        paths, young, used = _goclean.temp_dirs()
+    except _goclean.CleanError as e:
+        it = Item("gotmp", "go-build* folders in $TMPDIR")
+        it.state = f"left: not checked, {e}"
+        return [it]
+    if not paths:
+        return []
+    size = _goclean.size_of(paths) / _goclean.GB
+    return [Item("gotmp", f"{len(paths)} go-build* folders in $TMPDIR, {size:.1f}GB (not counted: {young} younger than 6h, "
+                 f"{used} in use)", paths=paths)]
+
+
+def remove_gotmp(items):
+    for it in items:
+        errors = _goclean.remove_temp(it.data["paths"])
+        it.state = f"left: {len(errors)} not deleted, first: {errors[0][:160]}" if errors else "deleted"
+
+
 def collect(root, slug, kinds):
     """Everything found for one task, in handling order; nothing is changed."""
     task = pathlib.Path(root) / "tmp" / slug
@@ -384,6 +408,8 @@ def collect(root, slug, kinds):
     if "containers" in kinds:
         got, notes = find_containers()
         items += got
+    if "gotmp" in kinds:
+        items += find_gotmp()
     return task, items, notes
 
 
@@ -407,6 +433,7 @@ def apply(root, task, items):
                 pass
     if by["containers"]:
         remove_containers(by["containers"])
+    remove_gotmp(by["gotmp"])
 
 
 def report(slug, items, notes, applied):
@@ -446,7 +473,7 @@ def main(argv=None):
             raise ToolError(f"not a git checkout: {a.root or os.getcwd()}")
         if a.all:
             slugs = sorted(p.name for p in (root / "tmp").iterdir() if p.is_dir()) if (root / "tmp").is_dir() else []
-            task_kinds = tuple(k for k in kinds if k != "containers")
+            task_kinds = tuple(k for k in kinds if k not in MACHINE_KINDS)
             any_left, total = False, 0
             for slug in slugs:
                 _, items, _ = collect(root, slug, task_kinds)
@@ -462,6 +489,10 @@ def main(argv=None):
                     any_left, total = True, total + len(got)
                 for n in notes:
                     print(f"note: {n}")
+            if "gotmp" in kinds:
+                for it in find_gotmp():
+                    print(f"(machine) {it.text}  [{it.state}]")
+                    any_left, total = True, total + 1
             print(f"CLEANUP --all {'LEFT' if any_left else 'OK'} found={total} tasks={len(slugs)} root={root}")
             return EX_LEFT if any_left else 0
         task, items, notes = collect(root, a.slug, kinds)

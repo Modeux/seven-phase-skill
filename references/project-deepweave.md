@@ -94,13 +94,15 @@ python3 ~/.claude/skills/seven-phase/scripts/recv.py --slice S1 --tree T --snaps
 ## 收尾清理（`scripts/cleanup.py`，任務交付前的硬閘）
 ```
 python3 ~/.claude/skills/seven-phase/scripts/cleanup.py --slug S --root <樹>           # 只列：這包還開著、留著什麼
-cleanup.py --slug S --root <樹> --apply                        # 清：程序 → 走查 DB → tmp/<slug>/ 下的樹 → gateway 執行檔與過期 pid 檔 → 殘留測試容器
-cleanup.py --slug S --root <樹> --only procs --apply           # 只收某幾類：procs／dbs／trees／files／containers
+cleanup.py --slug S --root <樹> --apply                        # 清：程序 → 走查 DB → tmp/<slug>/ 下的樹 → gateway 執行檔與過期 pid 檔 → 殘留測試容器 → go 的暫存夾
+cleanup.py --slug S --root <樹> --only procs --apply           # 只收某幾類：procs／dbs／trees／files／containers／gotmp
 cleanup.py --all --root <樹>                                   # 只列：<樹>/tmp/ 底下每個任務；不能 --apply（別的 session 可能正在做）
 ```
 - 第一行 `CLEANUP <slug> OK|LEFT found=N removed=N left=N`，之後每項一行、行尾方括號是處置。exit：0 沒有殘留；1 還有（只列而有東西，或清不掉）；2 工具錯誤。
 - 只認這包自己記下的：`tmp/<slug>/**/pids/*.pid` 裡還活著的程序和它的子程序（程序比 pid 檔新＝pid 被重用，不動）；`run/env.log` 記的 port 上、而且是從那份 log 記的樹在跑的 listener；`env.log`／`kit/walk.config.json` 記的 `deepweave_walk_*` 資料庫（還有連線就留著並報幾條）。共用的 `deepweave`、dev stack、別的任務的東西都碰不到。
 - 樹移除前先存：`tmp/<slug>/cleanup-trees.txt` 每行 `<樹> head=<sha> tree=<sha>`；`git diff <head> <tree>` 看那棵樹改過什麼，`git archive <tree> | tar -x -C <目錄>` 整棵拿回來（git gc 約兩週後回收）。存不了就不刪、列成 `left`。
+- 不分任務、全機一起收的有兩類：殘留測試容器，和 `gotmp`＝被停掉的 go 指令留在 `$TMPDIR` 的 `go-build<數字>` 資料夾（超過 6 小時沒動、而且沒有程式開著或指令列提到它；全部合成一行）。查不出誰在用（`lsof` 失敗）就一個都不刪、列成 `left: not checked`。
+- Go 編譯快取不歸它管，`gate.py` 跑完 Go 自己在背景清（`references/scripts.md` 的 `_goclean.py`）；不要手動 `go clean -cache`，別的 session 正在編的會全部重來。
 - 不歸它管：`dbq.py --clone` 建的資料庫（誰建誰 `dbq.py --drop`）、Docker 網路與 volume（要 owner 決定，別的專案可能在用）、樹上的探針檔（`checktree.py` 的「清單外」）。
 
 ## 本機 DB（`scripts/dbq.py`，不要再手打 `docker exec … psql`）

@@ -44,6 +44,10 @@ go: runs in <T>/backend-golang without GOROOT. --run repeats, one name each: --r
     A Docker run of more than one package or slice also prints `time: queued Ns, ran Ns, last alone Ns (<what ran
     last, after all else had ended>)`; every Docker run prints `該切而還沒切` for a package of 300 s or more that is
     not in GO_SHARDS (`slice_candidates`), and its summary has `tree_state`, a digest of the tree it read.
+    After a Go run of any kind (--build and --vet too) the Go build cache is cleaned in the background, at most once
+    per 3 hours on this machine: entries nobody used for 8 hours go (_goclean.py; goclean.log next to the slot
+    files has a line per clean). The run never waits for it. A line `go cache: ...` is printed only when the last
+    clean failed or none could be started, and never changes the verdict or the exit code.
 fe: --include accepts absolute, repo-relative or workspace-relative paths, or a glob under projects/.
 fe, fe-build: queue machine-wide (flock files, same directory as dockerslot.py). A whole-project `fe` holds the
     single slot of pool `fe`, so whole runs go one at a time (--max-wait 1800). An --include run or a build holds
@@ -138,6 +142,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import _dockerclean  # noqa: E402
+import _goclean  # noqa: E402
 import _gotimes  # noqa: E402
 import _runlock  # noqa: E402
 import dockerslot  # noqa: E402
@@ -2342,6 +2347,9 @@ def _run_gate(ns):
             sweep()
         dockerslot.release(held or [])
     seconds = round(time.monotonic() - t0, 1)
+    # WHY here and not in main(): mutate.py and recv.py call run_gate in their own process and fill most of the cache.
+    # The stamp and the lock in _goclean.py keep any number of runs to one clean per 3 hours.
+    go_cache = _goclean.kick(dockerslot.slot_dir() / _goclean.LOG_NAME, cwd) if ns.mode == "go" and held is not None else None
     own_note = _remove_own_containers() if ns.mode == "ai" and (stop or _died_of_signal(rc)) else None
 
     slot_gave_up = False
@@ -2413,7 +2421,7 @@ def _run_gate(ns):
         # WHY None once it changed: gocmp.py takes it as proof that two runs read the same files.
         "tree_state": state if docker_tests and state and state == tree_state(tree) else None,
         "last_alone": _last_alone(res.ended) if docker_tests else None, "slice_candidates": worth,
-        "docker_cleaned": cleaned, "docker_clean_error": "; ".join(clean_errs) or None,
+        "docker_cleaned": cleaned, "docker_clean_error": "; ".join(clean_errs) or None, "go_cache": go_cache,
         "out": str(out), "seconds": seconds, "slot_wait": slot_wait, "label": ns.label, "not_reusable": None,
         "cmd": " ".join([f"{k}={v}" for k, v in run_env.items()] + [shlex.quote(c) for c in cmd]),
     }
@@ -2483,6 +2491,8 @@ def render(s):
         lines.append(f"docker: cleaned {s['docker_cleaned']} leftover testcontainers")
     if s["docker_clean_error"]:
         lines.append(f"docker: clean failed: {_short(s['docker_clean_error'])}")
+    if s.get("go_cache"):
+        lines.append(_short(f"go cache: {s['go_cache']}"))
     lines += [_short(x) for x in s["build"][:12]]
     if s["incomplete"]:
         # WHY: entries repeat the long import path; the test name alone is what the reader acts on.

@@ -145,6 +145,11 @@ class Harness(unittest.TestCase):
             p.chmod(0o755)
         self.cfg_path = self.tmp / "fake-cfg.json"
         self.log_path = self.tmp / "fake-log.jsonl"
+        # WHY: a clean that is not due starts nothing. Without this stamp every Go run here would start a background
+        # clean that asks the fake go, or worse the real one, where the cache is. test_goclean.py removes it.
+        (self.tmp / "slots").mkdir()
+        (self.tmp / "slots/goclean.log").write_text("2026-01-01 00:00:00 was=0.0GB removed=0.0GB/0 kept=0.0GB/0 0s\n",
+                                                    encoding="utf-8")
         self.cfg = {}
         self.write_cfg()
         self.tree = self.tmp / "tree"
