@@ -4,6 +4,7 @@
 Usage:
   python3 -m unittest discover -s scripts/tests -p 'test_synth.py' -v
 """
+import datetime
 import json
 import os
 import pathlib
@@ -92,6 +93,25 @@ class SynthTest(unittest.TestCase):
         r, out = self.run_synth(journal=False)
         self.assertEqual(r.returncode, 0, out)
         self.assertIn("4 條每一條", (self.review / "synth-task.md").read_text(encoding="utf-8"))
+
+    def test_a_rule_file_nobody_answered_for_stops_the_synthesis(self):
+        (self.review / "rules.json").write_text('{".claude/rules/gateway/x.md": "go"}', encoding="utf-8")
+        r, out = self.run_synth("--waive", "grok=x")
+        self.assertEqual(r.returncode, 1, out)
+        self.assertRegex(out, r"rules-missing\s+go .*gateway/x\.md")
+        self.assertFalse((self.review / "synth-task.md").exists())
+
+    def test_rule_files_never_handed_out_stop_it_too_unless_the_review_is_older(self):
+        listed = self.review / "files.txt"
+        listed.write_text("backend-golang/a.go\n", encoding="utf-8")
+        for day, code in ((29, 1), (27, 0)):
+            with self.subTest(day=day):
+                when = datetime.datetime(2026, 12, day, 12).timestamp()
+                os.utime(listed, (when, when))
+                r, out = self.run_synth("--waive", "grok=x")
+                self.assertEqual(r.returncode, code, out)
+                self.assertIn("rulesfor.py --assign", out)
+                self.assertEqual((self.review / "synth-task.md").exists(), code == 0)
 
     def test_bad_waive_is_usage_error(self):
         r, out = self.run_synth("--waive", "grok")

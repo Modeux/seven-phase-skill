@@ -33,6 +33,11 @@ Each lane is classified, first match wins:
   ok-zero     no severity tag anywhere ([HIGH], [HIGH｜…], 【HIGH】, [MED]), and a heading containing 已查證無問題
   acked       --ack-manual NAME (an unformatted or mixed report the main session merged by hand)
   unformatted anything else (incl. findings as `## [HIGH]`, `### 1. [HIGH]`, `**[HIGH]**`)
+  rules-missing  would be ok, ok-zero or acked, but rules.json (`rulesfor.py --assign`) gives it rule files whose path is
+              in no report's `## 規則核對` section; all of them are listed. A later lane's report can answer for them
+Rule files of a waived lane print WARN when nobody else answered for them. A review frozen (files.txt) with task sheets
+but no rules.json fails, or prints WARN when files.txt is older than 2026-12-28; `--waive rules.json=REASON` excuses it,
+and a PLAN review (a directory named plan-*) or an empty change is not asked for one.
 Pass (exit 0), except under --list: every lane is ok / ok-zero / acked / waived, the expected
 lane set is known, and (when REVIEW.md is given) no finding id is missing, no map id repeats, and no 來源
 id points at a finding that does not exist (`go#9` when go has 8, `go#0`, `spec#1` when spec has none,
@@ -53,6 +58,7 @@ not count), or `無測試：<理由>` (passes, counted).
 """
 import argparse
 import collections
+import datetime
 import json
 import pathlib
 import re
@@ -76,6 +82,10 @@ _SRC_TOKEN = re.compile(rf"(?<![A-Za-z0-9_-])({LANE_ID})#(\d+)(?!\d)")
 _SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
 _PASS = ("ok", "ok-zero", "acked", "waived")
 _ENUMERATED = ("ok", "ok-zero", "mixed", "count-mismatch")
+# INVARIANT: rulesfor.py --assign writes this file and asks for this section in the task sheets; both names come from here.
+RULES_FILE, RULES_SECTION = "rules.json", "規則核對"
+# WHY a date: reviews frozen before --assign existed are still being received, and their lanes are long done.
+RULES_SINCE = datetime.datetime(2026, 12, 28).timestamp()
 
 
 def _count_mismatch(st, heads):
@@ -105,8 +115,54 @@ def early_changes(review_dir, name):
     return sorted(p for p in read.keys() | snap.keys() if read.get(p) != snap.get(p) and file_kind(p) != "doc")
 
 
+def rule_gaps(review_dir, waived=()):
+    """{lane: [rule files rules.json gives it that no report's 規則核對 section names]}; {} without a rules.json."""
+    d = pathlib.Path(review_dir)
+    if not (d / RULES_FILE).is_file():
+        return {}
+    # WHY any report and not only that lane's: what matters is that somebody checked the rule, so a lane sent
+    # afterwards can make up for one that did not.
+    said = "\n".join(section_text(p.read_text(encoding="utf-8", errors="replace"), RULES_SECTION) or ""
+                     for p in sorted(d.glob("lane-*.md")) if lane_name(p.stem) not in waived)
+    gaps = collections.defaultdict(list)
+    for rule, lane in sorted(json.loads((d / RULES_FILE).read_text(encoding="utf-8")).items()):
+        if rule not in said:
+            gaps[lane].append(rule)
+    return dict(gaps)
+
+
+def unread_rules(review_dir, waived, lanes):
+    """(fails, warns): rule files no lane's own state shows as unread: a waived or vanished lane's, or never handed out."""
+    d = pathlib.Path(review_dir)
+    fails, warns = [], []
+    for lane, rules in rule_gaps(d, waived).items():
+        if lane in waived:
+            warns.append(f"{lane} 免交，它名下的規則沒有人核對：{'、'.join(rules)}")
+        elif lane not in lanes:
+            fails.append(f"rules.json 把 {len(rules)} 份規則分給 {lane}，這裡沒有這一路，重跑 rulesfor.py --assign")
+    files = d / "files.txt"
+    # WHY not plan-*: a PLAN review freezes the tree it plans on, so its files.txt is not the change under review.
+    if ((d / RULES_FILE).exists() or RULES_FILE in waived or d.resolve().name.startswith("plan")
+            or not any((d / "tasks").glob("*.md")) or not files.is_file() or not files.read_text(encoding="utf-8").strip()):
+        return fails, warns
+    how = (f"規則檔沒有分給各路（沒有 {RULES_FILE}）。派工單寫完、扇出之前跑 python3 {pathlib.Path(__file__).with_name('rulesfor.py')} "
+           f"--assign {d} --root <快照>；各路都審完了才發現，就加寫一張 tasks/rules.md 再跑，補派這一路；"
+           f"用不到規則檔才 --waive {RULES_FILE}=<理由>")
+    (fails if files.stat().st_mtime >= RULES_SINCE else warns).append(how)
+    return fails, warns
+
+
 def classify(review_dir, name, waived, acked, baseline_mtime):
     """-> (state, detail, [{n, severity, title, location}, ...])."""
+    state, detail, heads = _report_state(review_dir, name, waived, acked, baseline_mtime)
+    left = rule_gaps(review_dir, waived).get(name) if state in _PASS and state != "waived" else None
+    if left:
+        return "rules-missing", f"{len(left)} 份規則沒有核對（寫進任何一路報告的「## {RULES_SECTION}」都算）：{'、'.join(left)}", heads
+    return state, detail, heads
+
+
+def _report_state(review_dir, name, waived, acked, baseline_mtime):
+    """classify, from the lane's own report and status alone."""
     if name in waived:
         return "waived", waived[name], []
     st = read_status(review_dir, name)
@@ -334,9 +390,16 @@ def main():
 
     print(f"{'lane':16} {'state':14} {'expected via':12} detail")
     for name, state, via, detail in rows:
-        # WHY stale in full: the files it names are what the <name>-delta lane is told to look at.
-        print(f"{name:16} {state:14} {via:12} {detail if state == 'stale' else detail[:90]}")
+        # WHY these in full: the files they name are what the <name>-delta or the make-up lane is told to look at.
+        print(f"{name:16} {state:14} {via:12} {detail if state in ('stale', 'rules-missing') else detail[:90]}")
     fails = [f"{name} {state}" for name, state, _, _ in rows if state not in _PASS]
+    # WHY printed here and not with the other fails: --list is run between the freeze and the fan-out, in time to act on it.
+    rule_fails, rule_warns = unread_rules(d, waived, state_of)
+    for label, messages in (("FAIL", rule_fails), ("WARN", rule_warns)):
+        for x in messages:
+            print(f"  {label} {x}")
+    if rule_fails:
+        fails.append("rule files without a reader")
     if not expected:
         fails.insert(0, "lane coverage unknown (no tasks/, ext-*.log, *.status.json or --expect)")
         print("lane coverage unknown: no tasks/, ext-*.log, lane-*.status.json or --expect - "

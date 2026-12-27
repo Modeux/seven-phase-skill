@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Assemble every slice's `<ID>-brief.md` from one plain-text manifest: hand-written head, verbatim
-excerpts with sources, auto-loaded rules, on-demand paths. All or nothing.
+excerpts with sources, the rule files that apply, on-demand paths. All or nothing.
 
 Usage:
   python3 mkbrief.py MANIFEST                  # write all briefs
@@ -394,9 +394,12 @@ class Builder:
         hits = rulesfor.hits(self.root, paths)
         if not hits:
             self.warnings.append("manifest L{} [{}]: files 沒有命中任何規則檔".format(line, sl.id))
-            return (line, "files", "## 會自動載入的規則\n這些路徑沒有命中任何規則檔。")
+            return (line, "files", "## 適用的規則\n這些路徑沒有命中任何規則檔。")
         listing = "\n".join("- `{}`".format(rule) for rule in hits)
-        return (line, "files", "## 會自動載入的規則\n讀到該目錄的檔會自動載入，不要再 Read 一次：\n" + listing)
+        # WHY: opening one by hand is not paid for twice. Touching a file it covers then attached it in 0 of 13 cases,
+        # against 823 of 869 when the agent had not opened it (578 transcripts, 12-21 to 12-27).
+        return (line, "files", "## 適用的規則\n用 Read 開檔、Edit／Write 改檔、或 Bash 一次只看一個檔時才會自動載入；Bash 一次串好幾個檔、"
+                "grep、sed -i 都不會。**動手改之前**，下面這幾份在對話裡還沒出現的先用 Read 打開，出現過的不必再讀：\n" + listing)
 
     def decl_block(self, sl, paths):
         """WHY: 12-02 retro — a third of agent searches were for symbols the brief named without a location;

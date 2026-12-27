@@ -13,8 +13,9 @@ Steps: (1) --journal: `wf_reports.py --journal ... --out-dir <review-dir>`; (2) 
 not written its status yet); (3) `reviewcov.py <review-dir> --index <review-dir>/findings-index.md` with the
 --waive／--ack-manual flags; (4) the task file; (5) one line to paste into the Agent call.
 
-Exit: 0 task file written; 1 a lane (internal or external) is missing or failed and not waived; 3 an external lane is still
-running (wait for its background notification, or --waive); 2 bad arguments or a tool that would not run.
+Exit: 0 task file written; 1 a lane (internal or external) is missing or failed and not waived, or a rule file has no
+reader (reviewcov.py's rules-missing, or no rules.json); 3 an external lane is still running (wait for its background
+notification, or --waive); 2 bad arguments or a tool that would not run.
 On 1／2／3 nothing is written and a task file from an earlier run is removed, so a stale one cannot be dispatched.
 WHY a script: 11-07, 16 reviews — internal lanes done to synthesis started median 6.2 min, 170 min in all, 165 of
 them the main session reading reports and hand-writing this task file; the file's content is the same every time.
@@ -29,7 +30,7 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from _lanes import expected_lanes, lane_name, read_status  # noqa: E402
-from reviewcov import _PASS, classify, early_changes  # noqa: E402
+from reviewcov import _PASS, classify, early_changes, unread_rules  # noqa: E402
 
 TEMPLATE = HERE.parent / "assets" / "synth-brief.md"
 
@@ -41,7 +42,7 @@ def run(cmd):
 
 def lane_rows(review_dir, waived, acked):
     """[(lane, via, state, detail, counts)] — state is reviewcov.classify's (ok, ok-zero, acked, waived pass;
-    failed, missing, empty, stale, mixed, count-mismatch, unformatted do not) plus `pending`: an external lane
+    failed, missing, empty, stale, mixed, count-mismatch, unformatted, rules-missing do not) plus `pending`: an external lane
     whose CLI has written neither status nor report yet. INVARIANT: same classifier as the lane gate, so a lane
     this script dispatches on is one reviewcov will accept."""
     baseline = review_dir / "baseline.sha256"
@@ -118,8 +119,13 @@ def main():
         print(f"  {state:8} {name:14} {detail}")
     pending = [n for n, _, s, _, _ in rows if s == "pending"]
     bad = [f"{n}({s})" for n, _, s, _, _ in rows if s not in _PASS and s != "pending"]
+    rule_fails, rule_warns = unread_rules(review_dir, waived, {n for n, *_ in rows})
+    for x in rule_warns:
+        print(f"  WARN {x}")
     if bad:
         return abort(1, f"lane not accepted by the gate: {', '.join(bad)} (rerun it, --ack-manual an unformatted report, or --waive LANE=REASON)")
+    if rule_fails:
+        return abort(1, "; ".join(rule_fails))
     if pending:
         return abort(3, f"external lane still running: {', '.join(pending)} (wait for its background notification, then rerun; or --waive)")
 

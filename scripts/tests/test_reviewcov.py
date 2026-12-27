@@ -4,6 +4,7 @@
 Usage:
   python3 -m unittest discover -s scripts/tests -p 'test_reviewcov.py' -v
 """
+import datetime
 import json
 import os
 import pathlib
@@ -678,6 +679,131 @@ class EarlyLaneTest(_Base):
         rc, out = self.frozen(**{"a.go": "1"})
         self.assertEqual(rc, 1, out)
         self.assertRegex(out, r"(?m)^test\s+stale")
+
+
+class RuleChecksTest(_Base):
+    """A rule file handed to a lane (rulesfor.py --assign) is answered for in some report's 規則核對 section."""
+    A, B = ".claude/rules/gateway/journey-clip.md", "backend-golang/internal/credit/CLAUDE.md"
+    BEFORE, AFTER = (datetime.datetime(2026, 12, d, 12).timestamp() for d in (27, 28))
+
+    def setUp(self):
+        super().setUp()
+        self.task("go", "ts")
+        self.lane("ts", report("LOW"))
+
+    def give(self, **lanes):
+        (self.dir / "rules.json").write_text(json.dumps({r: lane for lane, rules in lanes.items() for r in rules}))
+
+    @staticmethod
+    def answered(*rules, root="", sevs=()):
+        return report(*sevs) + "\n## 規則核對\n" + "".join(f"- `{root}{r}`：逐條 → 沒問題\n" for r in rules)
+
+    def gate(self, *extra):
+        r, out = self.run_cov(*extra, with_md=False)
+        return r.returncode, out
+
+    def frozen(self, when, text="backend-golang/internal/x/a.go\n"):
+        (self.dir / "files.txt").write_text(text)
+        os.utime(self.dir / "files.txt", (when, when))
+
+    def test_a_rule_nobody_answered_for_fails_the_lane_it_was_given_to(self):
+        self.give(go=[self.A, self.B])
+        self.lane("go", self.answered(self.B))
+        rc, out = self.gate()
+        self.assertEqual(rc, 1, out)
+        line = next(x for x in out.splitlines() if x.startswith("go "))
+        self.assertRegex(line, r"^go\s+rules-missing\s")
+        self.assertIn(self.A, line)
+        self.assertNotIn(self.B, line)
+
+    def test_a_long_list_of_them_is_shown_whole(self):
+        rules = [f".claude/rules/gateway/quite-a-long-rule-name-{i}.md" for i in range(9)]
+        self.give(go=rules)
+        self.lane("go", report("LOW"))
+        out = self.gate()[1]
+        self.assertEqual([r for r in rules if r not in out], [])
+
+    def test_every_rule_answered_for_passes_with_and_without_findings(self):
+        self.give(go=[self.A, self.B])
+        for label, text, state in (("none", self.answered(self.A, self.B), "ok-zero"), ("some", self.answered(self.A, self.B, sevs=("HIGH",)), "ok"),
+                                   ("absolute", self.answered(self.A, self.B, root="/x/review/wt-snap/"), "ok-zero")):
+            with self.subTest(label):
+                self.lane("go", text)
+                rc, out = self.gate()
+                self.assertEqual(rc, 0, out)
+                self.assertRegex(out, rf"(?m)^go\s+{state}\s")
+
+    def test_naming_a_rule_elsewhere_in_the_report_does_not_count(self):
+        self.give(go=[self.A])
+        self.lane("go", f"### [LOW] x\n- 證據：`{self.A}`\n\n## 規則核對\n沒做\n\n## 已查證無問題\n- `{self.A}`\n")
+        rc, out = self.gate()
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"(?m)^go\s+rules-missing\s")
+
+    def test_another_lane_can_answer_for_it_later(self):
+        self.give(go=[self.A, self.B])
+        self.lane("go", self.answered(self.B))
+        self.lane("rules", self.answered(self.A))
+        rc, out = self.gate()
+        self.assertEqual(rc, 0, out)
+
+    def test_an_acked_report_still_answers_for_its_rules(self):
+        self.give(go=[self.A])
+        self.lane("go", "free text\n")
+        rc, out = self.gate("--ack-manual", "go")
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"(?m)^go\s+rules-missing\s")
+
+    def test_a_waived_lane_leaves_rules_nobody_read_and_they_are_named(self):
+        self.give(go=[self.A, self.B])
+        self.lane("go", self.answered(self.A))
+        self.lane("ts", self.answered(self.B, sevs=("LOW",)))
+        rc, out = self.gate("--waive", "go=中斷，換 silent")
+        self.assertEqual(rc, 0, out)
+        warn = [x for x in out.splitlines() if "WARN" in x]
+        self.assertEqual(len(warn), 1, out)
+        self.assertIn(self.A, warn[0])
+        self.assertNotIn(self.B, warn[0])
+
+    def test_rules_held_by_a_lane_that_is_gone_fail(self):
+        self.give(gone=[self.A])
+        self.lane("go", report("LOW"))
+        rc, out = self.gate()
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"FAIL.*gone")
+
+    def test_a_frozen_review_whose_rules_were_never_handed_out_fails_and_says_how(self):
+        self.lane("go", report("LOW"))
+        self.frozen(self.AFTER)
+        rc, out = self.gate()
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"FAIL.*rulesfor\.py --assign")
+        rc, out = self.gate("--waive", "rules.json=專案沒有規則檔")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("--assign", out)
+
+    def test_it_already_shows_in_the_list_taken_before_the_lanes_start(self):
+        self.frozen(self.AFTER)
+        rc, out = self.gate("--list")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("rulesfor.py --assign", out)
+
+    def test_a_review_frozen_before_there_was_a_way_to_only_warns(self):
+        self.lane("go", report("LOW"))
+        self.frozen(self.BEFORE)
+        rc, out = self.gate()
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"WARN.*rulesfor\.py --assign")
+
+    def test_nothing_is_asked_of_a_plan_review_or_an_empty_change(self):
+        self.lane("go", report("LOW"))
+        self.frozen(self.AFTER, "\n")
+        self.assertNotIn("--assign", self.gate()[1])
+        self.frozen(self.AFTER)
+        self.dir = self.dir.rename(self.dir.with_name("plan-review-b"))
+        rc, out = self.gate()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("--assign", out)
 
 
 if __name__ == "__main__":

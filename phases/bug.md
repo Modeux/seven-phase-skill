@@ -20,7 +20,7 @@
 6. **紅→綠**：測試釘住「該停的停了、該繼續跑的還在跑」。停用點標 `WHY[<slug>]`，恢復時搜得到。
 7. **2 路審查，commit 前過閘**：
    - 快照：`python3 ~/.claude/skills/seven-phase/scripts/mkpatch.py --root <樹> --out tmp/<slug>/review`，再 `python3 ~/.claude/skills/seven-phase/scripts/mkworktree.py --root <樹> --path tmp/<slug>/review/wt-snap --patch tmp/<slug>/review/change.patch --baseline tmp/<slug>/review/baseline.sha256`。
-   - 派兩顆 `lane-reviewer`，派工單 `tmp/<slug>/review/tasks/{reach,impact}.md`，報告 `tmp/<slug>/review/lane-{reach,impact}.md`。`reach`：還有哪條路徑會繼續造成損失。`impact`：停掉之後誰連帶壞、該繼續跑的有沒有被一起停。任務書用 `assets/review-brief.md`，SPEC／PLAN 節改填 `## 止血`。
+   - 派兩顆 `lane-reviewer`，派工單 `tmp/<slug>/review/tasks/{reach,impact}.md`，報告 `tmp/<slug>/review/lane-{reach,impact}.md`。`reach`：還有哪條路徑會繼續造成損失。`impact`：停掉之後誰連帶壞、該繼續跑的有沒有被一起停。任務書用 `assets/review-brief.md`，SPEC／PLAN 節改填 `## 止血`。兩張派工單寫完、派出前跑 `python3 ~/.claude/skills/seven-phase/scripts/rulesfor.py --assign tmp/<slug>/review --root tmp/<slug>/review/wt-snap`：命中的規則檔分給這兩路，收件閘會核對（例如「前端的開關不是煞車」就寫在規則檔裡）。
    - 去重地圖寫進 PROGRESS.md 的 `## 審查` 表（形狀見 `phases/lean.md` §3），`reviewcov.py tmp/<slug>/review <PROGRESS.md>` exit 0 才能 commit。
    - 這裡只修「損失沒止住」和「帶出新損失」兩類，其餘留給修復任務。再改碼就回到本步重審。
 8. **交付並停**：碰到的層跑 targeted＋build，再照 `phases/7-converge.md` §5「收尾清理」跑 `cleanup.py --slug <slug> --root <樹> --apply`（`left=0` 才回報）。主 checkout 的 `.claude/PRPs/BACKLOG.md`「重要」現在就寫一條：恢復被停用的東西、修復、補完整審查，附 `WHY[<slug>]`。照 Checkpoint 協定停，`status: owner`，`next` 寫等 owner 說 commit。回報 diff 大小、審查結果、部署要點、部署後用哪條查詢確認損失停了。

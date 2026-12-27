@@ -34,7 +34,8 @@ the gates' verdict and the merge must come from the same run anyway (drift check
 --require: relative to the tree unless absolute.
         A slice that edited its own known-red list is measured against the snapshot's copy of that list.
 --allow-narrow: lets `go --run` and `fe --include` and `ai PATH` count as coverage, and releases the file rules and new
-        skips below (each is named in the output). An uncovered .go, frontend source or ai-service .py stays refused.
+        skips below (each is named in the output). An uncovered .go, frontend source or ai-service .py stays refused,
+        a .go of a wholly generated package excepted.
         `go --integ --run` is allowed next to a whole-package gate, but alone it does not cover the package.
 --allow-root-moved: lets through a --root whose HEAD differs from the snapshot's; the reason goes to the output and PROGRESS.
 --allow-floor: lets through the floor findings below; each is named, the reason goes to the output and PROGRESS.
@@ -47,6 +48,9 @@ the gates' verdict and the merge must come from the same run anyway (drift check
 
 Coverage, per changed file, first match wins:
   *.md, docs/**, .claude/**, tmp/**       nothing
+  a .go in a package whose every .go carries Go's `// Code generated ... DO NOT EDIT.` line, in the tree and in the
+      snapshot alike (internal/db/sqlc)    a go test gate over a wider pattern, or at least one go --integ or --all;
+                                          naming the package in a test gate is refused, it has no tests to run
   backend-golang/**/*.go                  a go test gate naming its package
   angular-workspace/projects/<p>/**       fe --project <p>
   ai-service/**                           ai (pytest)
@@ -118,6 +122,7 @@ GO_TOOLCHAIN_TAGS = frozenset(("cgo", "gc", "gccgo", "unix", "ignore"))
 # WHY: go tooling ignores these directories, so a file there belongs to the enclosing package; naming the
 # directory itself would ask for a gate that can only come back NO-TESTS.
 GO_IGNORED_DIR_RE = re.compile(r"^(testdata$|_|\.)")
+GO_GENERATED_RE = re.compile(r"^// Code generated .* DO NOT EDIT\.$")
 # WHY: a pattern can admit every path of one depth or one extension without matching any single sample, so the check
 # has to try the whole grid. The name is deliberately no directory a slice would own.
 MATCH_ALL_PROBES = tuple(
@@ -189,6 +194,7 @@ class Run:
         self.hints = []
         # INVARIANT: these say a change may be untested, so unlike hints they are printed whatever the line budget.
         self.must_show = []
+        self.generated_pkgs = set()
         self.tests_run = {}
         self.narrow_reason = None
         self.root_moved_reason = None
@@ -598,6 +604,34 @@ def _is_backend_go(path):
     return path.startswith("backend-golang/") and path.endswith(".go")
 
 
+def _marked_generated(path):
+    """Whether the file carries Go's marker for generated source, which counts only above the package clause."""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if line.startswith("package "):
+                return False
+            if GO_GENERATED_RE.match(line):
+                return True
+    return False
+
+
+def _generated_only(a, pkg):
+    """Whether a tool wrote every .go file of the package, in the tree and in the snapshot alike."""
+    # INVARIANT: both sides. Read from the tree alone, a slice could drop the test rule by its own hand: put the marker
+    # on a hand-written package, or bring a new one in under it.
+    for root in (a.tree, a.snapshot):
+        files = list(pathlib.Path(root, "backend-golang", pkg).glob("*.go"))
+        if not files or not all(_marked_generated(f) for f in files):
+            return False
+    return True
+
+
+def _sql_need(a):
+    """_file_need's answer for SQL and for the package sqlc writes from it: integration tests are what runs a query."""
+    covered = any(g.ns.mode == "go" and g.runs_tests and (g.ns.integ or g.ns.all) for g in a.gates)
+    return covered, "go --integ or go --all", True
+
+
 def _file_need(a, p, allow):
     """(covered, what it needs, whether --allow-narrow excuses it) for a non-.go file; None when no gate answers for it."""
     parts = p.split("/")
@@ -611,7 +645,7 @@ def _file_need(a, p, allow):
         covered = any(g.ns.mode == "ai" and g.runs_tests and (allow or not g.narrow) for g in a.gates)
         return covered, "an ai gate", not p.endswith(".py")
     if DB_FILE_RE.match(p):
-        return any(g.ns.mode == "go" and g.runs_tests and (g.ns.integ or g.ns.all) for g in a.gates), "go --integ or go --all", True
+        return _sql_need(a)
     if p in GO_MODULE_FILES:
         return any(g.go_covers("./...", allow) for g in a.gates), "go --pkg ./... or go --all", True
     if FE_WORKSPACE_FILE_RE.match(p):
@@ -647,17 +681,26 @@ def check_coverage(a, r):
     problems, released, no_rule, integ_uncovered = [], [], [], []
     if not allow:
         problems += [f"narrow gate: {g.raw}; pass --allow-narrow REASON if that is really enough" for g in a.gates if g.narrow]
+    named = {pkg for g in a.gates if g.ns.mode == "go" and g.runs_tests for pkg in g.pkgs if not pkg.endswith("/...")}
+    r.generated_pkgs = {pkg for pkg in named | {go_package(p) for p in r.changed if _is_backend_go(p)} if _generated_only(a, pkg)}
+    # WHY: refused here and not left to the gate: the verdict is certain before anything runs, and the dry run shows it.
+    problems += [f"--pkg {pkg}: 整包都是產生的程式、沒有自己的測試，明列只會得到 NO-TESTS。拿掉它；改到它的片要有 go --integ 或 --all"
+                 for pkg in sorted(named & r.generated_pkgs)]
     for p in r.changed:
         if NO_GATE_NEEDED_RE.search(p):
             continue
         if _is_backend_go(p):
             pkg = go_package(p)
-            if not any(g.go_covers(pkg, allow) for g in a.gates):
+            if any(g.go_covers(pkg, allow) for g in a.gates):
+                if _integ_tagged(a.tree, p) and not any(g.ns.integ or g.ns.all for g in a.gates if g.go_covers(pkg, True)):
+                    integ_uncovered.append(p)
+                continue
+            if pkg not in r.generated_pkgs:
                 problems.append(f"{p} needs a go gate with --pkg {pkg}, and not one limited by --run")
-            elif _integ_tagged(a.tree, p) and not any(g.ns.integ or g.ns.all for g in a.gates if g.go_covers(pkg, True)):
-                integ_uncovered.append(p)
-            continue
-        need = _file_need(a, p, allow)
+                continue
+            need = _sql_need(a)
+        else:
+            need = _file_need(a, p, allow)
         if need is None:
             no_rule.append(p)
         elif not need[0]:
@@ -892,7 +935,8 @@ def run_gates(a, specs, r):
 
 
 def note_untested_packages(r):
-    missing = sorted(pkg for pkg in {go_package(p) for p in r.changed if _is_backend_go(p)} if not r.tests_run.get(pkg, 0))
+    changed = {go_package(p) for p in r.changed if _is_backend_go(p)} - r.generated_pkgs
+    missing = sorted(pkg for pkg in changed if not r.tests_run.get(pkg, 0))
     if missing:
         r.must_show.append("這包沒有測試跑到：" + ", ".join(missing))
 

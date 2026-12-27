@@ -89,7 +89,7 @@ class HappyPathTest(Base):
         self.assertEqual(got.returncode, 0, got.all)
         t = self.text()
         order = [t.index(s) for s in ("S1 hand-written opening", "## 共用任務書", "## 必讀摘錄",
-                                      "## 會自動載入的規則", "## 需要時再讀")]
+                                      "## 適用的規則", "## 需要時再讀")]
         self.assertEqual(order, sorted(order))
         self.assertTrue(t.startswith("S1 hand-written opening"))
 
@@ -170,14 +170,16 @@ class HappyPathTest(Base):
         paths = ["web/app/x.html", "srv/w/y.go"]
         self.mk('== S1\nextract: S L2\nfiles: {}\n'.format(" ".join(paths)))
         self.run_mk()
-        section = self.text().split("## 會自動載入的規則")[1].split("## ")[0]
+        section = self.text().split("## 適用的規則")[1].split("## ")[0]
         listed = re.findall(r"^- `([^`]+)`", section, re.M)
         cli = subprocess.run([sys.executable, str(SCRIPTS / "rulesfor.py"), *paths, "--root", str(self.root)],
                              capture_output=True, text=True, encoding="utf-8", check=True).stdout
         self.assertEqual(listed, re.findall(r"^(\S+)  ← ", cli, re.M))
         self.assertEqual(sorted(listed), [".claude/rules/fe/a11y.md", ".claude/rules/go/worker.md",
                                           "web/CLAUDE.md", "web/app/CLAUDE.md"])
-        self.assertIn("不要再 Read", section)
+        # WHY: it used to promise they load by themselves and to forbid opening them, which an agent reading several
+        # files per Bash call took at its word: since 12-22 one slice in three missed at least one of its rules.
+        self.assertIn("還沒出現的先用 Read 打開", section)
 
     def test_repeated_files_lines_accumulate(self):
         self.mk('== S1\nextract: S L2\nfiles: web/x.html\nfiles: srv/y.go\n')
@@ -232,7 +234,7 @@ class HappyPathTest(Base):
         self.assertEqual(self.run_mk().returncode, 0)
         t = self.text()
         self.assertTrue(t.startswith("## 必讀摘錄"))
-        for gone in ("## 共用任務書", "## 會自動載入的規則"):
+        for gone in ("## 共用任務書", "## 適用的規則"):
             self.assertNotIn(gone, t)
 
     def test_comments_and_blank_lines_are_ignored(self):

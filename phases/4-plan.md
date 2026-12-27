@@ -25,7 +25,7 @@ PLAN 必須有：
 8. **本任務用到的 skills／MCP／agents 清單**與各自用途、使用時機。
 9. 範圍面：沒有讀者的表不單獨先建，與第一個讀者同批做。新的旗標、後台設定、狀態與表一樣：寫誰寫入、誰強制執行，只顯示不算；對不上的不建。schema 在這裡才定：有 SPEC「資料語義表」的包，每張新表或改了意義的表寫一列——寫入入口、讀者與查詢（含基數與分頁）、不投影欄位、由此得到的欄位與約束。不投影欄位不進 `openapi.yaml`／`api.types.ts`，用投影測試釘住（例：`pair_journeys.twist_used` 在扣費前就寫成 true，`TestJourneyProjection_DoesNotCarryTwistUsed` 擋它出 API）。
 10. **刪除／重構／新模組的圖查核**（根 CLAUDE.md §graphify）：PLAN 要刪除、合併或改簽名的每個符號先 `graphify query "<symbol>" --context call --budget 1500`；在 `graphify-out/GRAPH_REPORT.md` god-nodes 表內、或 dependents >3 的，列進 §0 定案附 dependents 清單，owner 核准 PLAN 才算確認，沒列的不得在第 5 階段順手移除。新增模組／helper 前先 `graphify query "<行為關鍵詞>"` 找既有等價物（規則的 WHY 在節點 `rationale` 屬性），找到就重用、找不到在 PLAN 寫一句「查過：無等價物」。
-11. **（12-02 刪）手填規則對照**：不再填 `plan-appendix/rules.md`、不跑 `rulesfor.py --check`。命中的規則檔照舊由 `mkbrief.py` 列進每片任務書（「會自動載入的規則」）。為什麼：驗收 47 判沒用——「規則早有、PLAN 沒套用」仍約 11 列（門檻 ≤2），手填表只多一份要維護的文字；一再被漏掉的規則改成機械閘（SKILL.md「排序與拉動」頭四次拉動）。
+11. **（12-02 刪）手填規則對照**：不再填 `plan-appendix/rules.md`、不跑 `rulesfor.py --check`。命中的規則檔照舊由 `mkbrief.py` 列進每片任務書（「適用的規則」）。為什麼：驗收 47 判沒用——「規則早有、PLAN 沒套用」仍約 11 列（門檻 ≤2），手填表只多一份要維護的文字；一再被漏掉的規則改成機械閘（SKILL.md「排序與拉動」頭四次拉動）。
 
 ## PLAN 審查（大包／高風險包；小包與精簡路不跑）
 PLAN 定稿後、checkpoint 之前跑完，owner 一次看 PLAN 與審查結果，不多停一次。為什麼：流出分析裡第 6 階段才抓到的 HIGH，多數「本該攔的閘」是 PLAN——狀態矩陣缺列、先例沒回碼核對、歸類與規則檔矛盾——這三種在 checkpoint 上 owner 看不出來（owner 10-17 定：大包加 PLAN 外審、三方都要）。
