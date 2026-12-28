@@ -121,7 +121,7 @@ commit／push、prod 查詢、fast mode、subagent 模型、graphify 的禁令�
 - **交件最後一行是 `Environment problems:`**（每顆 agent 檔結尾那段）：不是 none 就當下處理（修任務書／腳本）或記進 PROGRESS「殘留」，不略過；跨任務彙總跑 `scripts/envflags.py`。為什麼：沒人看著 subagent 跑，它默默繞過的擋路主 session 看不到。
 - **任務包瘦身**：派工訊息分「必讀」與「需要時再讀」兩欄。必讀只放這片用得到的段落，從原文**逐字摘錄**進 `<片號>-brief.md` 並附出處路徑（用 `scripts/mkbrief.py`，不手抄、不每次現寫摘錄腳本），不改寫成摘要（摘要會引入錯誤，也不是證據）；全文路徑一律留在「需要時再讀」。必讀合計 ≤ 約 90KB（`wc -c`，約 3 萬 token），超過要在派工訊息寫理由。不算在內的：審查對象本身（diff、程式碼）、agent 自己決定去讀的程式碼。為什麼：subagent 的花費七成以上是每一回合重讀累積的上下文，前面多讀一段，後面每一回合都再付一次；逐字摘錄加上保留全文路徑，品質不會因此下降。
 - **>5 顆 agent 共用一份沒實測過的處方 → 先派一顆探針**。
-- **派出去之後不乾等**：第 5–7 階段各有一節「等的時候先做」，先做完不必等結果的下一步才停（Stop hook `stack_nudge.py` 每波提醒一次）。
+- **派出去之後不乾等**：第 5–7 階段各有一節「等的時候先做」，先做完不必等結果的下一步才停（Stop hook `stack_nudge.py` 每波提醒一次）。停下之後由 `stall_watch.py` 盯：有 agent 遠比同時派出去的慢、或連續沒跑成，會用 `stall-watch:` 叫醒你。收到就去看它的輸出並處理，不要只回「還在跑」；它不看有沒有動靜，因為反覆重試的 agent 一直都很忙。
 
 ## 腳本
 `scripts/` 每支都有 `--help`（`python3 ~/.claude/skills/seven-phase/scripts/<name>.py --help`），一支一行的用途索引在 `references/scripts.md`。要量、要組包、要收件之前先查有沒有現成的，不要現寫：
@@ -130,6 +130,7 @@ commit／push、prod 查詢、fast mode、subagent 模型、graphify 的禁令�
 - 閘與收件：`gate`、`mutate`、`recv`、`dockerslot`、`dbq`、`cleanup`
 - 走一趟：`run_kit.mjs`、`walk_lib.mjs`、`walk_env.sh`（頁面由 `walk_static` 供應）
 - 看板、任務頁、驗收：`board`、`planview`、`accept`
+- 等待時的提醒（hook）：`stack_nudge`、`stall_watch`
 - 量測（檢討與調路數）：`taskcost`、`agentcost`、`laneyield`、`claudemdcost`、`wallclock`、`critpath`、`uilane_audit`、`turns`、`slotwaits`、`ctxio`、`tx`、`envflags`
 
 Bash 一律絕對路徑或 `git -C`／`go test -C`，**不要 `cd`**（工作目錄會殘留，下一個 bridge 或 pathspec 會跑錯樹）。

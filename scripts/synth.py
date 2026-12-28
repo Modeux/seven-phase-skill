@@ -5,13 +5,18 @@ findings index, write the doc-slice task file from assets/synth-brief.md, print 
 
 Usage:
   python3 synth.py --review-dir tmp/<slug>/review --review-md <REVIEW.md> [--journal <run>/journal.jsonl]
-                   [--section TEXT] [--ack-manual LANE ...] [--waive LANE=REASON ...] [--note TEXT ...]
+                   [--section TEXT] [--ack-manual LANE ...] [--waive LANE=REASON ...] [--late LANE ...] [--note TEXT ...]
                    [--extra "PATH 一句為什麼要讀" ...] [--out <review-dir>/synth-task.md] [--slug NAME]
 
 Steps: (1) --journal: `wf_reports.py --journal ... --out-dir <review-dir>`; (2) every expected lane
 (`tasks/*.md`, `ext-*.log`, `lane-*.status.json`) is ok / failed / missing / pending (an `ext-*.log` whose CLI has
 not written its status yet); (3) `reviewcov.py <review-dir> --index <review-dir>/findings-index.md` with the
 --waive／--ack-manual flags; (4) the task file; (5) one line to paste into the Agent call.
+
+--late LANE: an internal lane that is still running (the test lane, which has a Workflow of its own) does not hold the
+synthesis. It is left out of this index only: the `late:` line printed at the end is the check that must pass once it
+has handed in, and that one names the lane as missing until then. With `x-delta` late, a stale `x` is late too. A lane
+that failed is not late.
 
 Exit: 0 task file written; 1 a lane (internal or external) is missing or failed and not waived, or a rule file has no
 reader (reviewcov.py's rules-missing, or no rules.json); 3 an external lane is still running (wait for its background
@@ -29,10 +34,11 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from _lanes import expected_lanes, lane_name, read_status  # noqa: E402
+from _lanes import expected_lanes, lane_name, read_status, status_path  # noqa: E402
 from reviewcov import _PASS, classify, early_changes, unread_rules  # noqa: E402
 
 TEMPLATE = HERE.parent / "assets" / "synth-brief.md"
+LATE = "晚到：還在跑，交件後由主 session 補進地圖"
 
 
 def run(cmd):
@@ -63,7 +69,7 @@ def md_table(rows):
     out = ["  | lane | 來源 | 狀態 | 自報條數 |", "  |---|---|---|---|"]
     for name, via, state, detail, counts in rows:
         c = "／".join(f"{k[0].upper()}{v}" for k, v in counts.items()) if counts else "—"
-        d = f"{label[state]}：{detail}" if state == "waived" else label.get(state, state)
+        d = label.get(state, state) if state != "waived" else detail if detail == LATE else f"{label[state]}：{detail}"
         out.append(f"  | {name} | {'內審' if via == 'tasks' else '外審'} | {d} | {c} |")
     return "\n".join(out)
 
@@ -76,6 +82,7 @@ def main():
     ap.add_argument("--section", help="round heading text, e.g. 第二輪; default 第 6 階段")
     ap.add_argument("--ack-manual", action="append", default=[], metavar="LANE")
     ap.add_argument("--waive", action="append", default=[], metavar="LANE=REASON")
+    ap.add_argument("--late", action="append", default=[], metavar="LANE")
     ap.add_argument("--note", action="append", default=[], metavar="TEXT")
     ap.add_argument("--extra", action="append", default=[], metavar="PATH WHY")
     ap.add_argument("--out")
@@ -106,8 +113,17 @@ def main():
         print(f"synth: not dispatchable — {why}")
         return code
 
+    asked = {lane_name(x) for x in a.late}
+    unknown = asked - set(expected_lanes(review_dir))
+    if unknown:
+        return abort(2, f"--late names no lane of this review: {', '.join(sorted(unknown))}")
+    for n in asked:
+        st = read_status(review_dir, n) or {}
+        if st.get("source") == "workflow" and st.get("ok") is False and st.get("agent_id") is None:
+            status_path(review_dir, n).unlink()  # "never started", written by a try without --late
     if a.journal:
-        rc, text = run([sys.executable, str(HERE / "wf_reports.py"), "--journal", a.journal, "--out-dir", str(review_dir)])
+        rc, text = run([sys.executable, str(HERE / "wf_reports.py"), "--journal", a.journal, "--out-dir", str(review_dir),
+                        *(["--late", *sorted(asked)] if asked else [])])
         print("\n".join(text.splitlines()[-6:]))
         if rc != 0:
             print(f"synth: wf_reports exit {rc} (lanes listed above are missing until they land)")
@@ -115,6 +131,13 @@ def main():
     rows = lane_rows(review_dir, waived, acked)
     if not rows:
         return abort(2, f"no lanes found under {review_dir} (tasks/*.md, ext-*.log, lane-*.status.json)")
+    states = {name: state for name, _, state, _, _ in rows}
+    late = {n for n in asked if states[n] == "missing"}
+    late |= {n[:-len("-delta")] for n in late if n.endswith("-delta") and states.get(n[:-len("-delta")]) == "stale"}
+    final_flags = [f"--waive={k}={v}" for k, v in waived.items()] + [f"--ack-manual={x}" for x in sorted(acked)]
+    if late:
+        waived.update({n: LATE for n in late})
+        rows = lane_rows(review_dir, waived, acked)
     for name, _via, state, detail, _counts in rows:
         print(f"  {state:8} {name:14} {detail}")
     pending = [n for n, _, s, _, _ in rows if s == "pending"]
@@ -170,6 +193,10 @@ def main():
     out.write_text(text, encoding="utf-8")
     states = {s: sum(1 for r in rows if r[2] == s) for s in ("ok", "acked", "waived")}
     print(f"synth: {out} — lanes ok {states['ok']}, acked {states['acked']}, waived {states['waived']}; {n_ids} finding ids")
+    if late:
+        # INVARIANT: built from the flags given on the command line, without the late lanes: this is what notices one that never came.
+        print(f"late: {'、'.join(sorted(late))} 交件後落檔、把發現補進地圖，這條要 exit 0："
+              f"python3 {HERE / 'reviewcov.py'} {review_dir} {review_md}{section_flag}" + "".join(f" {f}" for f in final_flags))
     print(f'派工：Agent(subagent_type="doc-slice", description="合成 {slug} REVIEW", prompt=<{out} 全文>)')
     return 0
 

@@ -12,9 +12,12 @@ Usage:
   python3 wf_reports.py --journal <transcript dir>/journal.jsonl --out-dir tmp/<slug>/review
   python3 wf_reports.py --journal ... --out-dir ... --field report_markdown --only lane-go lane-ts
   python3 wf_reports.py --journal ... --out-dir ... --early-tree <the tree that lane read>
+  python3 wf_reports.py --journal ... --out-dir ... --late test
 Labels become file names as-is (label 'lane-go' -> lane-go.md). Existing files are overwritten.
 When <out-dir>/tasks/ exists, every tasks/<x>.md whose label lane-<x> never started is MISSING too, unless
---early-tree landed that lane before.
+--early-tree landed that lane before, another run landed it after the freeze (newer than baseline.sha256), or --late names it.
+--late: a lane that runs in a Workflow of its own (the test lane) and has not handed in: nothing is written for it.
+Land it later from its own journal with `--only lane-<x>`.
 --early-tree: this run left before the review snapshot was frozen (the test lane that starts with the walk-through,
 phases/5-implement.md). The digests of the change in that tree are kept as <label>.baseline.sha256 and named in the
 status; reviewcov.py compares them with the snapshot. No other dispatched lane is expected of such a run.
@@ -38,6 +41,7 @@ def main():
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--field", default="report_markdown")
     ap.add_argument("--only", nargs="*", help="labels to write (default: every started agent)")
+    ap.add_argument("--late", nargs="*", default=[], metavar="LANE", help="lanes still running in another Workflow")
     ap.add_argument("--early-tree", metavar="TREE", help="the run left before the snapshot was frozen and read this tree")
     a = ap.parse_args()
     if a.early_tree and not is_worktree_root(a.early_tree):
@@ -90,6 +94,8 @@ def main():
         print("%-24s %8d B  %s" % (label, len(text.encode("utf-8")), path))
 
     started = set(labels.values())
+    late = {"lane-" + x.removeprefix("lane-") for x in a.late}
+    freeze = pathlib.Path(a.out_dir, "baseline.sha256")
     for aid in results:
         if aid not in labels:
             # WHY: a result without its "started" event has no label, so nothing would be written for it.
@@ -104,6 +110,14 @@ def main():
         st = read_status(a.out_dir, label) or {}
         if st.get("baseline"):  # written only with a report that landed
             print("%-24s landed early, kept  %s" % (label, st.get("report")))
+            continue
+        report = pathlib.Path(a.out_dir, label + ".md")
+        if (st.get("ok") and st.get("journal") not in (None, journal) and freeze.exists() and report.exists()
+                and report.stat().st_mtime >= freeze.stat().st_mtime):
+            print("%-24s landed from another run, kept" % label)
+            continue
+        if label in late:
+            print("%-24s still running in another Workflow" % label)
             continue
         # WHY: a lane the Workflow never launched leaves no journal trace at all; without this it is
         # invisible, and an older lane-<x>.md from a previous round would pass as this round's report.

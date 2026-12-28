@@ -6,6 +6,7 @@ Usage:
 """
 import hashlib
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -116,6 +117,31 @@ class WfReportsTest(_Base):
         r, out = self.run_wf("--only", "lane-go")
         self.assertEqual(r.returncode, 0, out)
         self.assertFalse((self.out / "lane-ts.status.json").exists())
+
+    def test_a_lane_in_a_workflow_of_its_own_survives_the_landing_of_the_others(self):
+        (self.out / "tasks").mkdir(parents=True)
+        (self.out / "baseline.sha256").write_text("", encoding="utf-8")
+        for n in ("go", "test"):
+            (self.out / "tasks" / f"{n}.md").write_text("dispatch\n")
+        others, own = self.journal, self.tmp / "own.jsonl"
+
+        def land(journal, label, *extra):
+            self.journal = journal
+            self.write_journal({"type": "started", "agentId": label, "label": label},
+                               {"type": "result", "agentId": label, "result": {"report_markdown": "ok\n"}})
+            return self.run_wf(*extra)
+
+        r, out = land(others, "lane-go", "--late", "test")
+        self.assertEqual(r.returncode, 0, out)
+        self.assertFalse((self.out / "lane-test.status.json").exists())
+        self.assertEqual(land(own, "lane-test", "--only", "lane-test")[0].returncode, 0)
+        r, out = land(others, "lane-go")  # landed again, and nobody says --late any more
+        self.assertEqual(r.returncode, 0, out)
+        self.assertTrue(self.status("lane-test")["ok"])
+        # a new freeze makes it the report of an earlier round
+        os.utime(self.out / "lane-test.md", (1, 1))
+        r, out = land(others, "lane-go")
+        self.assertRegex(out, r"MISSING lane-test.*never started")
 
 
 class EarlyLaneTest(_Base):

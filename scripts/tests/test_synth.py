@@ -113,6 +113,63 @@ class SynthTest(unittest.TestCase):
                 self.assertIn("rulesfor.py --assign", out)
                 self.assertEqual((self.review / "synth-task.md").exists(), code == 0)
 
+    def late_test_lane(self, *names):
+        for n in names or ("test",):
+            (self.review / "tasks" / f"{n}.md").write_text(f"# lane {n}\n", encoding="utf-8")
+        (self.review / "ext-grok.log").unlink()
+
+    def test_a_late_lane_does_not_hold_the_synthesis_and_the_final_check_still_wants_it(self):
+        self.late_test_lane()
+        r, out = self.run_synth("--late", "test")
+        self.assertEqual(r.returncode, 0, out)
+        task = (self.review / "synth-task.md").read_text(encoding="utf-8")
+        self.assertRegex(task, r"\| test \| 內審 \| 晚到：")
+        final = [x for x in out.splitlines() if x.startswith("late:")]
+        self.assertEqual(len(final), 1, out)
+        self.assertNotIn("--waive", final[0])
+        # the command it prints for later fails while the lane is out, whatever the map says
+        self.review_md.write_text("## 去重地圖\n| 編號 | 宣稱嚴重度 | 一句話 | 位置 | 來源 |\n|---|---|---|---|---|\n"
+                                  "| R1 | HIGH | x | a.go:1 | go#1, ts#1, codex#1 |\n", encoding="utf-8")
+        cmd = final[0][final[0].index("python3 "):].split()
+        gate = subprocess.run([sys.executable, *cmd[1:]], capture_output=True, text=True, timeout=120)
+        self.assertNotEqual(gate.returncode, 0, gate.stdout)
+        self.assertRegex(gate.stdout, r"(?m)^test\s+missing")
+
+    def test_a_late_lane_that_has_landed_counts_like_any_other(self):
+        self.late_test_lane()
+        (self.review / "lane-test.md").write_text(REPORT.format(t="q1"), encoding="utf-8")
+        r, out = self.run_synth("--late", "test")
+        self.assertEqual(r.returncode, 0, out)
+        self.assertIn("4 條每一條", (self.review / "synth-task.md").read_text(encoding="utf-8"))
+        self.assertNotIn("late:", out)
+
+    def test_late_said_only_after_a_first_try_still_works(self):
+        self.late_test_lane()
+        self.assertEqual(self.run_synth()[0].returncode, 1)  # this writes the lane down as never started
+        for journal in (True, False):
+            r, out = self.run_synth("--late", "test", journal=journal)
+            self.assertEqual(r.returncode, 0, out)
+
+    def test_a_late_recheck_takes_the_stale_lane_it_completes_with_it(self):
+        self.late_test_lane("test", "test-delta")
+        (self.review / "baseline.sha256").write_text("aa  x.go\n", encoding="utf-8")
+        (self.review / "lane-test.baseline.sha256").write_text("bb  x.go\n", encoding="utf-8")
+        (self.review / "lane-test.md").write_text(REPORT.format(t="q1"), encoding="utf-8")
+        (self.review / "lane-test.status.json").write_text(json.dumps(
+            {"rc": 0, "ok": True, "source": "workflow", "agent_id": "a9", "baseline": "lane-test.baseline.sha256"}), encoding="utf-8")
+        os.utime(self.review / "baseline.sha256", (1, 1))
+        r, out = self.run_synth("--late", "test-delta")
+        self.assertEqual(r.returncode, 0, out)
+        self.assertRegex(out, r"(?m)^late: test、test-delta ")
+
+    def test_late_does_not_excuse_a_lane_that_failed_or_a_name_nobody_dispatched(self):
+        self.late_test_lane()
+        (self.review / "lane-test.status.json").write_text(json.dumps({"rc": 1, "ok": False, "source": "workflow", "agent_id": "a9"}), encoding="utf-8")
+        r, out = self.run_synth("--late", "test")
+        self.assertEqual(r.returncode, 1, out)
+        r, out = self.run_synth("--late", "tset")
+        self.assertEqual(r.returncode, 2, out)
+
     def test_bad_waive_is_usage_error(self):
         r, out = self.run_synth("--waive", "grok")
         self.assertEqual(r.returncode, 2, out)
