@@ -339,6 +339,20 @@ class CleanupTest(unittest.TestCase):
         self.assertTrue(report.exists())
         self.assertNotIn(str(inside_tree), r.stdout)
 
+    def test_apply_deletes_page_builds_a_walk_made_and_no_other_dist_folder(self):
+        dist = self.task / "walk" / "dist"
+        for app in ("frontend", "admin"):
+            (dist / app / "browser").mkdir(parents=True)
+            (dist / app / "browser" / "main.js").write_text("1", encoding="utf-8")
+        snapshot = dist / "frontend.snapshot"
+        snapshot.write_text("{}", encoding="utf-8")
+        r = self.cleanup("--apply", "--only", "files")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("walk/dist/frontend/ 0M (page build)  [deleted]", r.stdout)
+        self.assertFalse((dist / "frontend").exists())
+        self.assertFalse(snapshot.exists())
+        self.assertTrue((dist / "admin" / "browser" / "main.js").exists(), "no snapshot beside it: not a walk's build")
+
     def test_only_limits_what_is_touched(self):
         tree = self.worktree("impl/wt-S1")
         p = self.spawn()

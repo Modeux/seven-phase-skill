@@ -16,8 +16,9 @@ order they are handled:
   trees       git worktrees under tmp/<slug>/. Before removal each tree's full state (tracked, modified, untracked,
               not ignored) is written as a git tree object and logged in tmp/<slug>/cleanup-trees.txt; a tree whose
               state cannot be saved is left alone.
-  files       walk gateway binaries (tmp/<slug>/**/bin/gateway, ~100 MB each, rebuilt by walk_env.sh) and stale
-              pid files. Reports, logs, screenshots and gate output are evidence and stay.
+  files       walk gateway binaries (tmp/<slug>/**/bin/gateway, ~100 MB each) and page builds (dist/<app>/ beside its
+              <app>.snapshot, ~50 MB each), both rebuilt by walk_env.sh, and stale pid files. Reports, logs,
+              screenshots and gate output are evidence and stay.
   containers  leftover testcontainers on this machine (not per task; see _dockerclean.py).
   gotmp       $TMPDIR/go-build* folders on this machine (not per task) that stopped go commands left behind: unchanged
               for 6 hours and used by no running program (see _goclean.py). One line for all of them.
@@ -32,6 +33,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -95,7 +97,7 @@ def registered_trees(root, task):
 
 def scan(task):
     """Walk records under the task directory, without descending into trees or dependency folders."""
-    found = {"pidfiles": [], "envlogs": [], "configs": [], "binaries": [], "stray_trees": []}
+    found = {"pidfiles": [], "envlogs": [], "configs": [], "binaries": [], "builds": [], "stray_trees": []}
     for cur, dirs, files in os.walk(task):
         here = pathlib.Path(cur)
         if here != task and (here / ".git").exists():
@@ -103,6 +105,11 @@ def scan(task):
             dirs[:] = []
             continue
         dirs[:] = [d for d in dirs if d != "node_modules"]
+        if here.name == "dist":
+            # INVARIANT: the snapshot walk_env.sh writes beside a build is what says the folder is a walk's own.
+            mine = [d for d in dirs if f"{d}.snapshot" in files and not (here / d).is_symlink()]
+            found["builds"] += [here / d for d in mine]
+            dirs[:] = [d for d in dirs if d not in mine]
         for f in files:
             p = here / f
             if here.name == "pids" and f.endswith(".pid"):
@@ -327,6 +334,9 @@ def remove_trees(root, task, items):
 
 def find_files(task, found):
     items = [Item("files", f"{p.relative_to(task)} {p.stat().st_size // 1048576}M", path=p) for p in found["binaries"]]
+    for d in found["builds"]:
+        size = sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
+        items.append(Item("files", f"{d.relative_to(task)}/ {size // 1048576}M (page build)", path=d))
     table = process_table()
     for f in found["pidfiles"]:
         try:
@@ -340,8 +350,13 @@ def find_files(task, found):
 
 def remove_files(items):
     for it in items:
+        path = it.data["path"]
         try:
-            it.data["path"].unlink()
+            if path.is_dir():
+                shutil.rmtree(path)
+                path.with_name(f"{path.name}.snapshot").unlink()
+            else:
+                path.unlink()
             it.state = "deleted"
         except FileNotFoundError:
             it.state = "deleted"
@@ -395,7 +410,7 @@ def collect(root, slug, kinds):
     """Everything found for one task, in handling order; nothing is changed."""
     task = pathlib.Path(root) / "tmp" / slug
     items, notes = [], []
-    found = scan(task) if task.is_dir() else {"pidfiles": [], "envlogs": [], "configs": [], "binaries": [], "stray_trees": []}
+    found = scan(task) if task.is_dir() else {"pidfiles": [], "envlogs": [], "configs": [], "binaries": [], "builds": [], "stray_trees": []}
     ports, dbs = read_walks(found)
     if "procs" in kinds:
         items += find_procs(task, found, ports)

@@ -9,7 +9,11 @@
 #   walk_env.sh <round> stop     stop the gateway and frontends; the database stays
 #   walk_env.sh <round> dropdb   stop, then drop the walk database
 #
-# Exit 2 when a port is held by another tree, because measurements there would not be this change.
+# Exit 2 when a port is held by another tree, because measurements there would not be this change; also when a build fails.
+#
+# Pages are a finished development build served as files (walk_static.py), not `ng serve`: about 2.5 GB less memory per
+# app. After an edit in $TREE every page answers 503 STALE BUILD until this script runs again and rebuilds (about 40 s;
+# nothing is rebuilt when nothing changed). WALK_LIVE=1 brings `ng serve` back for a walk that edits as it measures.
 #
 # WHY its own database by default: River's job table lives in the database, so on the shared dev DB the dev gateway
 # and other worktrees' gateways take this tree's jobs; it also keeps an uncommitted migration off the shared one.
@@ -19,6 +23,9 @@ ROUND=${1:?usage: walk_env.sh <round> [stop|dropdb]}
 ACTION=${2:-up}
 : "${TREE:?set TREE}" "${WALK:?set WALK}" "${DB:?set DB}" "${GW_PORT:?set GW_PORT}" "${FE_PORT:?set FE_PORT}"
 ADMIN_PORT=${ADMIN_PORT:-}
+MODE=static
+[ "${WALK_LIVE:-}" != "1" ] || MODE=live
+HERE=$(cd "$(dirname "$0")" && pwd)
 MAIN=/Users/huntwu/Desktop/deepweave/deepweave
 PG=deepweave-postgres
 # WHY: two walks at once must not share caches. Pub/Sub is not scoped by index: a WS event for a seed user id
@@ -45,6 +52,49 @@ served_from_this_tree() {
   case "$cwd" in "$TREE"|"$TREE"/*) return 0;; esac
   say "port $1 is held by pid $pid serving $cwd, not $TREE"
   return 1
+}
+# Only for a port the check before the bring-up found free or held by this tree.
+free_port() {
+  local app=$1 port=$2 pid
+  stop_one "$app"
+  pid=$(listening "$port")
+  [ -z "$pid" ] || kill "$pid" 2>/dev/null
+  for _ in $(seq 1 20); do [ -z "$(listening "$port")" ] && return 0; sleep 0.5; done
+  say "port $port is still held by pid $(listening "$port")"
+  return 1
+}
+build_app() {
+  local app=$1 dist=$WALK/dist t0=$SECONDS status
+  mkdir -p "$dist"
+  # WHY before the build: an edit made while it runs must count as a change. Renamed only after a good build, so a
+  # failed one never vouches for the old files.
+  python3 "$HERE/walk_static.py" snapshot --ws "$PWD" --app "$app" --out "$dist/$app.snapshot.next" || return 1
+  # INVARIANT: pool and slots as in gate.py FE_NARROW, so walk builds and gate builds share one limit.
+  NG_CLI_ANALYTICS=false python3 "$HERE/dockerslot.py" --pool fe-narrow --slots 3 --max-wait 900 --no-sweep -- \
+    npx ng build "$app" --configuration development --output-path "$dist/$app" > "$RUN/$app-build.log" 2>&1
+  status=$?
+  say "$app build exit=$status $((SECONDS - t0))s (log: $RUN/$app-build.log)"
+  [ "$status" = "0" ] && mv "$dist/$app.snapshot.next" "$dist/$app.snapshot"
+}
+serve_app() {
+  local app=$1 port=$2 root=$WALK/dist/$1/browser now=""
+  [ -z "$(listening "$port")" ] || now=$(curl -s -m 20 "http://localhost:$port/__walk" | head -1)
+  if [ "$MODE" = "live" ]; then
+    case "$now" in walk-static*) free_port "$app" "$port" || return 1;; esac
+    [ -z "$(listening "$port")" ] || return 0
+    nohup npx ng serve "$app" --port "$port" > "$RUN/ng-$app.log" 2>&1 &
+    echo $! > "$WALK/pids/$app.pid"
+    return 0
+  fi
+  if [ ! -d "$root" ] || [ "$now" != "walk-static fresh $(cd "$root" && pwd -P)" ]; then
+    [ -z "$(listening "$port")" ] || free_port "$app" "$port" || return 1
+    build_app "$app" || return 1
+    nohup python3 "$HERE/walk_static.py" serve --ws "$PWD" --app "$app" --snapshot "$WALK/dist/$app.snapshot" \
+      --root "$root" --port "$port" > "$RUN/ng-$app.log" 2>&1 &
+    echo $! > "$WALK/pids/$app.pid"
+  fi
+  # WHY on every call: it carries GW_PORT, which can change without any source change.
+  cp "projects/$app/public/runtime-config.js" "$root/runtime-config.js"
 }
 
 if [ "$ACTION" = "stop" ] || [ "$ACTION" = "dropdb" ]; then
@@ -137,14 +187,12 @@ fi
 PUBLIC_API_BASE_URL="http://localhost:$GW_PORT" APP_ENV=development node scripts/generate-runtime-config.mjs > "$RUN/runtime-config.out" 2>&1
 say "runtime config exit=$? -> $(grep -o 'apiBaseUrl[^,}]*' projects/frontend/public/runtime-config.js | head -1)"
 unset PORT
-if [ -z "$(listening "$FE_PORT")" ]; then
-  nohup npx ng serve frontend --port "$FE_PORT" > "$RUN/ng-frontend.log" 2>&1 &
-  echo $! > "$WALK/pids/frontend.pid"
-fi
-if [ -n "$ADMIN_PORT" ] && [ -z "$(listening "$ADMIN_PORT")" ]; then
-  nohup npx ng serve admin --port "$ADMIN_PORT" > "$RUN/ng-admin.log" 2>&1 &
-  echo $! > "$WALK/pids/admin.pid"
-fi
+bad=0 ad_job=""
+serve_app frontend "$FE_PORT" & fe_job=$!
+[ -z "$ADMIN_PORT" ] || { serve_app admin "$ADMIN_PORT" & ad_job=$!; }
+wait "$fe_job" || bad=1
+[ -z "$ad_job" ] || wait "$ad_job" || bad=1
+[ "$bad" = "0" ] || { say "pages are not up: see the lines above"; exit 2; }
 for _ in $(seq 1 180); do
   [ -n "$(listening "$FE_PORT")" ] && { [ -z "$ADMIN_PORT" ] || [ -n "$(listening "$ADMIN_PORT")" ]; } && break
   sleep 1
@@ -156,8 +204,8 @@ fi
 # INVARIANT[walk-env-log-format]: cleanup.py finds this walk's servers and database from the next four lines
 # (ENV_SERVER_RE, ENV_DB_RE): keep `<role> http://localhost:<port>`, `tree=` on frontend or gateway, and
 # `database <name> in container <pg>;`.
-say "frontend http://localhost:$FE_PORT tree=$TREE pid=$(listening "$FE_PORT") (log: $RUN/ng-frontend.log)"
-[ -z "$ADMIN_PORT" ] || say "admin    http://localhost:$ADMIN_PORT pid=$(listening "$ADMIN_PORT") (log: $RUN/ng-admin.log)"
+say "frontend http://localhost:$FE_PORT tree=$TREE pid=$(listening "$FE_PORT") ($MODE; log: $RUN/ng-frontend.log)"
+[ -z "$ADMIN_PORT" ] || say "admin    http://localhost:$ADMIN_PORT pid=$(listening "$ADMIN_PORT") ($MODE; log: $RUN/ng-admin.log)"
 say "gateway  http://localhost:$GW_PORT tree=$TREE health=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$GW_PORT/health") (log: $RUN/gateway.log)"
 say "database $DB in container $PG; redis index $REDIS_INDEX"
 say "started  $(date '+%Y-%m-%d %H:%M:%S')"

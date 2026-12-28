@@ -128,7 +128,7 @@ commit／push、prod 查詢、fast mode、subagent 模型、graphify 的禁令�
 - 規模與樹：`numstat`、`mkpatch`、`mkworktree`、`checktree`、`merge_back`
 - 任務包與審查：`extract`、`mkbrief`、`mkpacket`、`rulesfor`、`run_external`、`synth`、`wf_reports`、`reviewcov`
 - 閘與收件：`gate`、`mutate`、`recv`、`dockerslot`、`dbq`、`cleanup`
-- 走一趟：`run_kit.mjs`、`walk_lib.mjs`、`walk_env.sh`
+- 走一趟：`run_kit.mjs`、`walk_lib.mjs`、`walk_env.sh`（頁面由 `walk_static` 供應）
 - 看板、任務頁、驗收：`board`、`planview`、`accept`
 - 量測（檢討與調路數）：`taskcost`、`agentcost`、`laneyield`、`claudemdcost`、`wallclock`、`critpath`、`uilane_audit`、`turns`、`ctxio`、`tx`、`envflags`
 

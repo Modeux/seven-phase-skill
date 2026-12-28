@@ -26,6 +26,8 @@ export TREE=<樹> WALK=<證據目錄> DB=deepweave_walk_<slug> GW_PORT=75xx FE_P
 ~/.claude/skills/seven-phase/scripts/walk_env.sh "$@" || exit $?
 # 這包的種資料寫在這裡
 ```
+**頁面是建好的靜態檔，不是 `ng serve`**（`scripts/walk_static.py`）：改了樹裡的前端程式，頁面不會自己更新，每一頁都回 503「STALE BUILD」並點名改了哪些檔，再跑一次 `env.sh <輪次>` 就重建（只重建改到的那個 app；沒改就跳過）。看到 STALE BUILD 就重跑 `env.sh`，不要當成產品 bug。只有一邊改程式一邊量的走法才用 `WALK_LIVE=1 env.sh <輪次>` 換回 `ng serve`。為什麼：`ng serve` 每個 app 常駐約 2.5 GB（含 esbuild），兩顆同時走就是 8 GB 以上，靜態檔每個不到 20 MB；走一趟本來就不改程式。
+
 拆兩顆同時走（`phases/5-implement.md`「拆兩顆同時走」）就寫兩份 `env.sh`，放 `walk/A/kit/` 與 `walk/B/kit/`：`TREE`、`WALK`、`DB`、每個 port 都不同，`login.js` 的帳號也不同；兩邊共用的種資料寫成一支、兩份都 source。
 ```js
 // login.js
