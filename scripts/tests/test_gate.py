@@ -331,7 +331,7 @@ class GoCommandTest(Harness):
         self.assertEqual(a[a.index("-tags") + 1], "integration")
         self.assertEqual(a[a.index("-timeout") + 1], "1500s")
         self.assertIn("-count=1", a)
-        self.assertIn("1/3 busy", call["shell"])
+        self.assertIn("1/6 busy", call["shell"])
 
     def test_all_holds_every_slot_with_long_timeout(self):
         self.fake(go=dict(go_replay("go_green"), shell=[sys.executable, str(GATE.parent / "dockerslot.py"), "--status"]))
@@ -342,14 +342,14 @@ class GoCommandTest(Harness):
         self.assertEqual(a[a.index("-timeout") + 1], "2400s")
         self.assertEqual(a[a.index("-tags") + 1], "integration")
         self.assertEqual(a[-1], "./...")
-        self.assertIn("3/3 busy", call["shell"])
+        self.assertIn("6/6 busy", call["shell"])
 
     def test_all_waits_up_to_1800s_for_every_slot_and_one_package_600s_for_one(self):
         import gate
         ns = gate.parse_args(["go", "--tree", str(self.tree), "--all"])
-        self.assertEqual(gate.slot_plan(ns)[:4], ("docker", 3, 1800.0, True))
+        self.assertEqual(gate.slot_plan(ns)[:4], ("docker", 6, 1800.0, True))
         ns = gate.parse_args(["go", "--tree", str(self.tree), "--integ", "--pkg", LOGGER])
-        self.assertEqual(gate.slot_plan(ns)[:4], ("docker", 3, 600.0, False))
+        self.assertEqual(gate.slot_plan(ns)[:4], ("docker", 6, 600.0, False))
 
     def test_queue_for_a_docker_slot_is_not_on_the_clock(self):
         holder = subprocess.Popen([sys.executable, str(GATE.parent / "dockerslot.py"), "--no-sweep", "--slots", "1", "--",
@@ -416,7 +416,7 @@ class GoCommandTest(Harness):
         self.fake(go=dict(go_replay("go_green"), shell=[sys.executable, str(GATE.parent / "dockerslot.py"), "--status"]))
         r = self.wrapped_gate(["--all"], "go", "--tree", self.tree, "--all", "--max-wait", "2")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("3/3 busy", self.calls("go")[-1]["shell"])
+        self.assertIn("6/6 busy", self.calls("go")[-1]["shell"])
 
     def test_all_inside_a_one_slot_wrapper_is_a_tool_error_before_anything_runs(self):
         self.fake(go=go_replay("go_green"))
@@ -553,10 +553,10 @@ class GoOneSlicedTest(SlicedHarness):
         return self.gate("go", "--tree", self.tree, "--integ", "--pkg", pkg, *args)
 
     def hold(self, n):
-        """Another run holding n of the 3 slots."""
+        """Another run holding n of the slots."""
         d = self.tmp / "slots"
         d.mkdir(exist_ok=True)
-        fds = [dockerslot.acquire(d, "docker", 3, False, 0, ["someone else"], announce=False) for _ in range(n)]
+        fds = [dockerslot.acquire(d, "docker", dockerslot.DEFAULT_SLOTS, False, 0, ["someone else"], announce=False) for _ in range(n)]
         self.addCleanup(lambda: [dockerslot.release(x) for x in fds])
 
     def test_with_every_slot_free_it_runs_three_slices_that_cover_each_test_once(self):
@@ -571,19 +571,19 @@ class GoOneSlicedTest(SlicedHarness):
         self.assertEqual([c["cwd"] for c in slices], [str(self.tree / "backend-golang/cmd/server")] * 3)
         for c in slices:
             self.assertIn("-test.timeout=1500s", c["argv"])
-            self.assertIn("3/3 busy", c["shell"], "a slice ran without a slot of its own")
+            self.assertIn("3/6 busy", c["shell"], "a slice ran without a slot of its own")
         s = self.summary_of(r)
         self.assertEqual(s["packages"], {"./cmd/server": 9})
         self.assertEqual([(x["pkg"], len(x["slices"])) for x in s["shards"]["sliced"]], [("./cmd/server", 3)])
         self.assertRegex(r.stdout, r"(?m)^sliced: ./cmd/server x3 ")
-        self.assertEqual(dockerslot.holders(self.tmp / "slots", "docker", 3), [])
+        self.assertEqual(dockerslot.holders(self.tmp / "slots", "docker", dockerslot.DEFAULT_SLOTS), [])
 
     def test_it_makes_as_many_slices_as_it_has_slots(self):
-        for taken, slices in ((1, 2), (2, 1)):
-            with self.subTest(taken=taken):
+        for more, slices in ((dockerslot.DEFAULT_SLOTS - 2, 2), (1, 1)):
+            with self.subTest(slices=slices):
                 self.rules()
                 self.log_path.unlink(missing_ok=True)
-                self.hold(1)
+                self.hold(more)
                 r = self.one("--max-wait", "5")
                 self.assertRegex(r.first, r"^GATE go GREEN pass=9 fail=0 ")
                 calls = self.go_calls("tool", "test2json")
@@ -602,7 +602,7 @@ class GoOneSlicedTest(SlicedHarness):
         deadline, busy = time.time() + 30, None
         while time.time() < deadline and not (len(self.go_calls("tool", "test2json")) == 3 and busy == 1):
             time.sleep(0.1)
-            busy = len(dockerslot.holders(self.tmp / "slots", "docker", 3)) if (self.tmp / "slots").exists() else None
+            busy = len(dockerslot.holders(self.tmp / "slots", "docker", dockerslot.DEFAULT_SLOTS)) if (self.tmp / "slots").exists() else None
         sweeps = len([c for c in self.calls("docker") if c["argv"][0] == "ps"])
         self.assertIsNone(p.poll(), "the last slice is still running")
         self.assertEqual(busy, 1)
@@ -659,7 +659,7 @@ class GoOneSlicedTest(SlicedHarness):
         out, _ = p.communicate(timeout=20)
         self.assertEqual(p.returncode, 4, out)
         self.assertEqual([_alive(c["pid"]) for c in self.go_calls("tool", "test2json")], [False] * 3)
-        self.assertEqual(dockerslot.holders(self.tmp / "slots", "docker", 3), [])
+        self.assertEqual(dockerslot.holders(self.tmp / "slots", "docker", dockerslot.DEFAULT_SLOTS), [])
 
     def test_two_runs_in_one_process_do_not_mix(self):
         self.rules()
@@ -678,7 +678,7 @@ class GoOneSlicedTest(SlicedHarness):
         self.assertEqual({p: (s["verdict"], s["packages"]) for p, s in out.items()},
                          {p: ("GREEN", {p: 9}) for p in ("./cmd/server", "./internal/worker")})
         self.assertEqual(len(os.listdir("/dev/fd")), before)
-        self.assertEqual(dockerslot.holders(self.tmp / "slots", "docker", 3), [])
+        self.assertEqual(dockerslot.holders(self.tmp / "slots", "docker", dockerslot.DEFAULT_SLOTS), [])
 
     def test_a_slicer_that_breaks_is_incomplete_and_frees_every_slot(self):
         self.rules()
@@ -688,7 +688,7 @@ class GoOneSlicedTest(SlicedHarness):
                                    **{what: unittest.mock.Mock(side_effect=RuntimeError("boom"))})
                 self.assertEqual(s["verdict"], "INCOMPLETE")
                 self.assertIn("boom", " ".join(s["incomplete"] + s["reasons"]))
-                self.assertEqual(dockerslot.holders(self.tmp / "slots", "docker", 3), [])
+                self.assertEqual(dockerslot.holders(self.tmp / "slots", "docker", dockerslot.DEFAULT_SLOTS), [])
 
     def test_a_slice_whose_thread_cannot_start_still_gives_a_verdict_and_says_why(self):
         self.rules()
@@ -706,7 +706,7 @@ class GoOneSlicedTest(SlicedHarness):
                            threading=types.SimpleNamespace(Lock=threading.Lock, Thread=Third))
         self.assertEqual((s["verdict"], s["incomplete"]), ("INCOMPLETE", ["./cmd/server: 2 of 3 slices ran"]))
         self.assertIn("can't start new thread", " ".join(s["reasons"]))
-        self.assertEqual(dockerslot.holders(self.tmp / "slots", "docker", 3), [])
+        self.assertEqual(dockerslot.holders(self.tmp / "slots", "docker", dockerslot.DEFAULT_SLOTS), [])
 
     def test_a_signal_while_a_binary_lists_its_tests_starts_no_slice(self):
         mark = self.tmp / "listing"
@@ -725,7 +725,7 @@ class GoOneSlicedTest(SlicedHarness):
         self.assertIn("SIGTERM", out)
         # WHY the report and not the calls: a slice started here is killed before the fake go can log that it ran.
         self.assertIn("sliced: none ran", out)
-        self.assertEqual(dockerslot.holders(self.tmp / "slots", "docker", 3), [])
+        self.assertEqual(dockerslot.holders(self.tmp / "slots", "docker", dockerslot.DEFAULT_SLOTS), [])
 
     def test_a_slice_that_died_says_what_killed_it(self):
         dead = [{"Action": "run", "Package": LISTED[0], "Test": "TestC"},
@@ -925,7 +925,7 @@ class GoAllSlicedTest(SlicedHarness):
         self.assertEqual(sorted(c["cwd"] for c in slices), [back + "/cmd/server"] * 4 + [back + "/internal/worker"] * 3)
         for c in slices:
             self.assertIn("-test.timeout=2400s", c["argv"])
-            self.assertIn("3/3 busy", c["shell"])
+            self.assertIn("6/6 busy", c["shell"])
         want = count_go_events("go_green", "pass")
         self.assertRegex(r.first, rf"^GATE go GREEN pass={want + 18} fail=0 ")
         s = self.summary_of(r)

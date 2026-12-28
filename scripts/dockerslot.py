@@ -18,7 +18,7 @@ In the default pool, leftover testcontainers (see _dockerclean.py) are removed o
 the command ends, with one stderr line when any were; the command's own containers count as soon as it has exited.
 A cleanup failure never changes the exit code. --no-sweep turns this off for callers that sweep themselves (gate.py).
 Slots are flock'd files under $DOCKERSLOT_DIR (default ~/.cache/seven-phase/dockerslot); a crashed holder
-releases its slot when its process dies. Slot count: --slots, else $DOCKERSLOT_SLOTS, else 3.
+releases its slot when its process dies. Slot count: --slots, else $DOCKERSLOT_SLOTS, else 6.
 gate.py holds its frontend pools (`fe`, `fe-narrow`) in its own process through acquire() and release().
 """
 import argparse
@@ -35,9 +35,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import _dockerclean  # noqa: E402
 
 DEFAULT_POOL = "docker"
-# WHY: 3 matches the widest wave that ran integration tests without testcontainers "port not found"
-# flakes or address-pool exhaustion (age-gate-unify verifiers, 10-14). Raise it only after a probe.
-DEFAULT_SLOTS = 3
+# WHY 6: at 3, sessions waited about 30 h in 14 days for a slot (to 12-28). Probed 12-28 on ten packages: 8 at once took
+# 65 s against 98 s for 3 at once, with the same reds, no testcontainers error and 2 of the VM's 12 GB; each package took
+# a quarter longer, so 6 leaves CPU for the frontend runs beside it. Raise it only after a probe.
+# INVARIANT: a slot is sized for one test binary and its postgres. A job that needs GBs gets a pool of its own as well
+# (gate.py LINT_POOL), or six of them outgrow the VM.
+DEFAULT_SLOTS = 6
 EX_TEMPFAIL = 75
 POLL_S = 1.0
 QUEUE_TRIES, QUEUE_RETRY_S = 50, 0.01

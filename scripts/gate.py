@@ -71,7 +71,8 @@ ai: always a throwaway container; never host uv/pytest. --repo owns the shared L
 clean-docker: lists leftover testcontainers (dead/exited, owner gone = the go test that started them has ended, or
     owner unknown and older than 50 minutes; see _dockerclean.py); --apply removes them. A container whose
     go test is still alive is never listed.
-lint: golangci-lint in docker on <T>/backend-golang, one dockerslot slot per batch, GOMEMLIMIT/GOGC/--concurrency
+lint: golangci-lint in docker on <T>/backend-golang, one docker slot per batch and at most 2 lints at once on the machine
+    (pool `lint`; each may use 3 GB of the docker VM), GOMEMLIMIT/GOGC/--concurrency
     set. --pkg as in go (default ./...). The image defaults to `golangci_lint_image` in <T>/justfile. When a run is
     killed for memory (rc 137, `signal: killed`, `Killed`, `cannot allocate memory`), the first run is re-planned as
     ./cmd/... plus one ./internal/<dir>/... per directory in 4 batches, a later batch is halved, and a single pattern
@@ -219,7 +220,8 @@ FE_NARROW_WORKERS = "4"
 # INVARIANT: only packages whose sliced and unsliced runs were compared test by test and matched; tests that lean on
 # an earlier test of their package pass whole and break sliced, or the other way round.
 GO_SHARDS = (("./cmd/server", 4), ("./internal/worker", 3), ("./internal/dwelling", 3))
-# WHY 3: one slice per docker slot of the pool, so a slot still stands for one test binary and its postgres.
+# WHY 3: each slice holds a docker slot of its own, so a slot still stands for one test binary and its postgres; more
+# would let one package take most of the pool.
 GO_ONE_SLICES = 3
 # WHY: ./internal/dwelling grew to 864 s and held every full run for two weeks before anyone looked. In 13 full runs
 # to 12-23 it was the only package past this; the next one took 229 s.
@@ -235,7 +237,7 @@ SHARD_NAME_RE = re.compile(r"^(Test|Example|Fuzz)(?![a-z])\w*$")
 # asked, still running at 101 s). `go test` kills such a binary from outside a minute late; a slice runs without it.
 GO_SLICE_GRACE_S = 60
 GO_ALL_WAIT = "1800"
-# WHY twice what dockerslot.py gives a single slot: a sliced package holds all three until its first slice ends, up to
+# WHY twice what dockerslot.py gives a single slot: two sliced packages hold every slot until a first slice ends, up to
 # 275 s on an idle machine. The wait has to outlast that, or the next caller gives up just before its turn.
 GO_INTEG_WAIT = "600"
 KNOWN_UNHANDLED_RE = re.compile(r"^unhandled\s+([1-9]\d*)\s+(\S+)\s+::\s+(\S.*)$")
@@ -243,6 +245,9 @@ COUNT_RE = re.compile(r"(\d+) (failed|passed|skipped|todo|errors?|deselected|xfa
 PYTEST_END_RE = re.compile(r"\bin \d+(\.\d+)?s\b|no tests ran")
 RUFF_RE = re.compile(r"^(\S+?:\d+:\d+): ([A-Z]+\d+) (.*)$")
 MYPY_RE = re.compile(r"^(\S+?:\d+): error: (.*)$")
+# WHY 2: one lint may use 3 GB (--memlimit) of the 12 GB docker VM that every test container shares; two leave room for
+# the other docker slots' tests.
+LINT_POOL = ("lint", 2)
 GOLINT_IMAGE = "golangci/golangci-lint:v2.14.0"
 GOLINT_MODCACHE = "deepweave-golangci-modcache"
 # INVARIANT: same volume name and mount point as the two lint recipes in the project justfile; a different name
@@ -1570,7 +1575,9 @@ def lint_argv(ns, tree, patterns):
            "-v", f"{tree}:/app", "-v", f"{GOLINT_MODCACHE}:/go/pkg/mod", "-v", f"{GOLINT_CACHE}:/root/.cache",
            "-w", "/app/backend-golang",
            ns.image, "golangci-lint", "run", "--concurrency", ns.concurrency] + list(patterns)
-    return [sys.executable, str(DOCKERSLOT), "--no-sweep", "--max-wait", ns.max_wait, "--"] + cmd
+    slot = [sys.executable, str(DOCKERSLOT), "--no-sweep", "--max-wait", ns.max_wait]
+    # INVARIANT: the lint slot first, then a docker slot. The other way round, a lint waiting its turn sits on a docker slot.
+    return slot + ["--pool", LINT_POOL[0], "--slots", str(LINT_POOL[1]), "--"] + slot + ["--"] + cmd
 
 
 def _lint_expand(backend, patterns):

@@ -149,8 +149,8 @@ TEMP_PREFIX = ".mutate-tmp-"
 # WHY: macOS Docker Desktop bind mounts can serve new content with the old length right after a host write;
 # a mutant truncated that way fails as a syntax error, which would read as INVALID rather than as the real result.
 BIND_SETTLE_DEFAULT_S = 3
-# WHY 2: every session on the machine shares 3 docker slots. 38 recorded mutants took 34 min one at a time, 16.4 min two
-# at a time and 15.7 min three at a time, and three left no slot for anyone else (12-22).
+# WHY 2: 38 recorded mutants took 34 min one at a time, 16.4 min two at a time and 15.7 min three at a time (12-22), so a
+# third buys nothing and takes a docker slot from the other sessions.
 DEFAULT_JOBS = 2
 # WHY: as long as gate.py's --all waits. One full run holds every slot for longer than a single run's 300 s, and giving
 # up then once voided 18 mutants at a stroke (12-22).

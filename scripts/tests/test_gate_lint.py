@@ -12,6 +12,7 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from _gate_fakes import FIXTURES, GATE, Harness, tc_row, text_replay  # noqa: E402
+import dockerslot  # noqa: E402  (_gate_fakes puts scripts/ on the path)
 
 # WHY: the shared fake picks one docker answer per subcommand; batching needs an answer per pattern list,
 # so `run` is matched on the patterns after `--concurrency N` and the rest behaves like the shared fake.
@@ -273,7 +274,7 @@ class LintCommandTest(LintHarness):
             "-v", "deepweave-golangci-cache:/root/.cache",
             "-w", "/app/backend-golang", "golangci/golangci-lint:v2.14.0",
             "golangci-lint", "run", "--concurrency", "2", "./..."])
-        self.assertIn("docker: 1/3 busy", call["shell"])
+        self.assertIn("docker: 1/6 busy", call["shell"])
         cmd = self.summary_of(r)["cmd"]
         self.assertIn("dockerslot.py --no-sweep --max-wait 1800 -- docker run", cmd)
         self.assertNotIn("--all", cmd)
@@ -317,6 +318,21 @@ class LintCommandTest(LintHarness):
         self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
         self.assertIn("GATE lint SLOT-TIMEOUT ", r.first)
         self.assertEqual(self.runs(), [])
+
+    def test_a_third_lint_waits_with_docker_slots_free_and_takes_none_of_them(self):
+        # WHY: each lint may use 3 GB of the 12 GB docker VM, so the docker pool alone no longer bounds them.
+        d = self.tmp / "slots"
+        d.mkdir(exist_ok=True)
+        held = [dockerslot.acquire(d, "lint", 2, False, 0, ["another lint"], announce=False) for _ in range(2)]
+        self.addCleanup(lambda: [dockerslot.release(x) for x in held if x])
+        r = self.lint("--max-wait", "0.2", rules=[GREEN])
+        self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
+        self.assertIn("GATE lint SLOT-TIMEOUT ", r.first)
+        self.assertEqual(self.runs(), [])
+        self.assertEqual(dockerslot.holders(d, "docker", dockerslot.DEFAULT_SLOTS), [])
+        dockerslot.release(held.pop())
+        r = self.lint("--max-wait", "5", rules=[GREEN])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 class LintCacheTest(LintHarness):

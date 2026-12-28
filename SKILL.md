@@ -130,6 +130,6 @@ commit／push、prod 查詢、fast mode、subagent 模型、graphify 的禁令�
 - 閘與收件：`gate`、`mutate`、`recv`、`dockerslot`、`dbq`、`cleanup`
 - 走一趟：`run_kit.mjs`、`walk_lib.mjs`、`walk_env.sh`（頁面由 `walk_static` 供應）
 - 看板、任務頁、驗收：`board`、`planview`、`accept`
-- 量測（檢討與調路數）：`taskcost`、`agentcost`、`laneyield`、`claudemdcost`、`wallclock`、`critpath`、`uilane_audit`、`turns`、`ctxio`、`tx`、`envflags`
+- 量測（檢討與調路數）：`taskcost`、`agentcost`、`laneyield`、`claudemdcost`、`wallclock`、`critpath`、`uilane_audit`、`turns`、`slotwaits`、`ctxio`、`tx`、`envflags`
 
 Bash 一律絕對路徑或 `git -C`／`go test -C`，**不要 `cd`**（工作目錄會殘留，下一個 bridge 或 pathspec 會跑錯樹）。
